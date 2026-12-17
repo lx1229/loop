@@ -1,0 +1,65 @@
+{
+  "manifest_version": 3,
+  "name": "LOOP",
+  "version": "1.0.0",
+  "description": "基于 Bilibili 纯音频流的独立本地音乐播放器，支持黑夜/白天模式、多歌单管理、一键导入合集、站内搜索、音频下载与沉浸歌词模式。",
+  "icons": {
+    "16": "assets/icons/icon16.png",
+    "48": "assets/icons/icon48.png",
+    "128": "assets/icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "activeTab",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://www.bilibili.com/*",
+    "https://m.bilibili.com/*",
+    "https://api.bilibili.com/*",
+    "https://*.bilivideo.com/*",
+    "https://*.bilivideo.cn/*",
+    "https://*.hdslb.com/*",
+    "https://*.akamaized.net/*",
+    "https://lrclib.net/*",
+    "https://music.163.com/*",
+    "https://c.y.qq.com/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "bili_referer_rules",
+        "enabled": true,
+        "path": "rules/referer-rules.json"
+      }
+    ]
+  },
+  "action": {
+    "default_title": "LOOP",
+    "default_popup": "pages/popup.html",
+    "default_icon": {
+      "16": "assets/icons/icon16.png",
+      "48": "assets/icons/icon48.png",
+      "128": "assets/icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.bilibili.com/*", "https://m.bilibili.com/*"],
+      "js": ["src/content/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-bilimusic": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "打开 LOOP 独立音乐播放器"
+    }
+  }
+}

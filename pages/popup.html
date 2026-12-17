@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LOOP</title>
+  <link rel="stylesheet" href="../src/popup/popup.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img class="logo-img" src="../assets/icons/icon128.png" alt="LOOP">
+      <div class="header-text">
+        <img class="logo-wordmark" src="../assets/images/loop.png" alt="LOOP">
+        <small>DASH 纯音频 · 独立本地播放器</small>
+      </div>
+    </header>
+
+    <div class="stats" id="stats">正在读取本地歌单…</div>
+
+    <button id="openPlayer" class="primary">▶ 打开独立音乐播放器</button>
+
+    <div id="biliBox" class="bili-box" style="display:none">
+      <div class="bili-title" id="biliTitle">已识别当前 B 站视频</div>
+      <select id="plSelect"></select>
+      <button id="collectBtn" class="secondary">＋ 收藏当前视频到歌单</button>
+      <button id="importColBtn" class="secondary">⬇ 在播放器中导入合集 / 分P</button>
+    </div>
+
+    <p id="status">随时打开 LOOP 搜歌、导入合集、无缝听歌。</p>
+
+    <div class="hint">快捷键：Alt + Shift + M</div>
+    <footer>V1.0.0 · 纯音频直连 · 本地存储</footer>
+  </main>
+  <script src="../src/core/storage.js"></script>
+  <script src="../src/popup/popup.js"></script>
+</body>
+</html>

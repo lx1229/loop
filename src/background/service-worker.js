@@ -1,0 +1,990 @@
+(() => {
+  const MIXIN_KEY_ENC_TAB = [
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+  ];
+
+  let wbiCache = { mixinKey: "", fetchedAt: 0 };
+  let lastWarmupAt = 0;
+  const searchCache = new Map(); // key -> { data, ts }
+  const SEARCH_CACHE_TTL = 2 * 60 * 1000;
+  const MAX_SEARCH_CACHE = 50;
+
+  /**
+   * 轻量级纯 JS MD5（用于 B 站 WBI 接口签名）
+   */
+  function md5(str) {
+    const bytes = new TextEncoder().encode(str);
+    const len = bytes.length;
+    const words = [];
+    for (let i = 0; i < len; i++) {
+      words[i >> 2] |= bytes[i] << ((i % 4) * 8);
+    }
+    words[len >> 2] |= 0x80 << ((len % 4) * 8);
+    const bitLen = len * 8;
+    const totalWords = (((len + 8) >> 6) + 1) * 16;
+    words[totalWords - 2] = bitLen >>> 0;
+    words[totalWords - 1] = Math.floor(bitLen / 0x100000000);
+
+    let a = 0x67452301;
+    let b = 0xefcdab89;
+    let c = 0x98badcfe;
+    let d = 0x10325476;
+
+    const add = (x, y) => (x + y) | 0;
+    const rol = (x, n) => (x << n) | (x >>> (32 - n));
+    const cmn = (q, a0, b0, x, s, t) => add(rol(add(add(a0, q), add(x, t)), s), b0);
+    const ff = (a0, b0, c0, d0, x, s, t) => cmn((b0 & c0) | (~b0 & d0), a0, b0, x, s, t);
+    const gg = (a0, b0, c0, d0, x, s, t) => cmn((b0 & d0) | (c0 & ~d0), a0, b0, x, s, t);
+    const hh = (a0, b0, c0, d0, x, s, t) => cmn(b0 ^ c0 ^ d0, a0, b0, x, s, t);
+    const ii = (a0, b0, c0, d0, x, s, t) => cmn(c0 ^ (b0 | ~d0), a0, b0, x, s, t);
+
+    for (let i = 0; i < totalWords; i += 16) {
+      const oa = a, ob = b, oc = c, od = d;
+      const x = (k) => words[i + k] || 0;
+
+      a = ff(a, b, c, d, x(0), 7, -680876936);
+      d = ff(d, a, b, c, x(1), 12, -389564586);
+      c = ff(c, d, a, b, x(2), 17, 606105819);
+      b = ff(b, c, d, a, x(3), 22, -1044525330);
+      a = ff(a, b, c, d, x(4), 7, -176418897);
+      d = ff(d, a, b, c, x(5), 12, 1200080426);
+      c = ff(c, d, a, b, x(6), 17, -1473231341);
+      b = ff(b, c, d, a, x(7), 22, -45705983);
+      a = ff(a, b, c, d, x(8), 7, 1770035416);
+      d = ff(d, a, b, c, x(9), 12, -1958414417);
+      c = ff(c, d, a, b, x(10), 17, -42063);
+      b = ff(b, c, d, a, x(11), 22, -1990404162);
+      a = ff(a, b, c, d, x(12), 7, 1804603682);
+      d = ff(d, a, b, c, x(13), 12, -40341101);
+      c = ff(c, d, a, b, x(14), 17, -1502002290);
+      b = ff(b, c, d, a, x(15), 22, 1236535329);
+
+      a = gg(a, b, c, d, x(1), 5, -165796510);
+      d = gg(d, a, b, c, x(6), 9, -1069501632);
+      c = gg(c, d, a, b, x(11), 14, 643717713);
+      b = gg(b, c, d, a, x(0), 20, -373897302);
+      a = gg(a, b, c, d, x(5), 5, -701558691);
+      d = gg(d, a, b, c, x(10), 9, 38016083);
+      c = gg(c, d, a, b, x(15), 14, -660478335);
+      b = gg(b, c, d, a, x(4), 20, -405537848);
+      a = gg(a, b, c, d, x(9), 5, 568446438);
+      d = gg(d, a, b, c, x(14), 9, -1019803690);
+      c = gg(c, d, a, b, x(3), 14, -187363961);
+      b = gg(b, c, d, a, x(8), 20, 1163531501);
+      a = gg(a, b, c, d, x(13), 5, -1444681467);
+      d = gg(d, a, b, c, x(2), 9, -51403784);
+      c = gg(c, d, a, b, x(7), 14, 1735328473);
+      b = gg(b, c, d, a, x(12), 20, -1926607734);
+
+      a = hh(a, b, c, d, x(5), 4, -378558);
+      d = hh(d, a, b, c, x(8), 11, -2022574463);
+      c = hh(c, d, a, b, x(11), 16, 1839030562);
+      b = hh(b, c, d, a, x(14), 23, -35309556);
+      a = hh(a, b, c, d, x(1), 4, -1530992060);
+      d = hh(d, a, b, c, x(4), 11, 1272893353);
+      c = hh(c, d, a, b, x(7), 16, -155497632);
+      b = hh(b, c, d, a, x(10), 23, -1094730640);
+      a = hh(a, b, c, d, x(13), 4, 681279174);
+      d = hh(d, a, b, c, x(0), 11, -358537222);
+      c = hh(c, d, a, b, x(3), 16, -722521979);
+      b = hh(b, c, d, a, x(6), 23, 76029189);
+      a = hh(a, b, c, d, x(9), 4, -640364487);
+      d = hh(d, a, b, c, x(12), 11, -421815835);
+      c = hh(c, d, a, b, x(15), 16, 530742520);
+      b = hh(b, c, d, a, x(2), 23, -995338651);
+
+      a = ii(a, b, c, d, x(0), 6, -198630844);
+      d = ii(d, a, b, c, x(7), 10, 1126891415);
+      c = ii(c, d, a, b, x(14), 15, -1416354905);
+      b = ii(b, c, d, a, x(5), 21, -57434055);
+      a = ii(a, b, c, d, x(12), 6, 1700485571);
+      d = ii(d, a, b, c, x(3), 10, -1894986606);
+      c = ii(c, d, a, b, x(10), 15, -1051523);
+      b = ii(b, c, d, a, x(1), 21, -2054922799);
+      a = ii(a, b, c, d, x(8), 6, 1873313359);
+      d = ii(d, a, b, c, x(15), 10, -30611744);
+      c = ii(c, d, a, b, x(6), 15, -1560198380);
+      b = ii(b, c, d, a, x(13), 21, 1309151649);
+      a = ii(a, b, c, d, x(4), 6, -145523070);
+      d = ii(d, a, b, c, x(11), 10, -1120210379);
+      c = ii(c, d, a, b, x(2), 15, 718787259);
+      b = ii(b, c, d, a, x(9), 21, -343485551);
+
+      a = add(a, oa);
+      b = add(b, ob);
+      c = add(c, oc);
+      d = add(d, od);
+    }
+
+    const toHex = (n) => {
+      let s = "";
+      for (let i = 0; i < 4; i++) {
+        s += ((n >>> (i * 8)) & 0xff).toString(16).padStart(2, "0");
+      }
+      return s;
+    };
+    return toHex(a) + toHex(b) + toHex(c) + toHex(d);
+  }
+
+  function normalizeCover(url) {
+    if (!url) return "";
+    if (url.startsWith("//")) return `https:${url}`;
+    if (url.startsWith("http://")) return url.replace("http://", "https://");
+    return url;
+  }
+
+  function stripHtml(str) {
+    return String(str || "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+  }
+
+  function parseDurationText(dur) {
+    if (Number.isFinite(dur)) return dur;
+    const parts = String(dur || "").split(":").map((n) => Number.parseInt(n, 10));
+    if (parts.some((n) => !Number.isFinite(n))) return 0;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+
+  async function biliFetch(url) {
+    const res = await fetch(url, {
+      credentials: "include",
+      headers: {
+        Accept: "application/json, text/plain, */*",
+      },
+    });
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`);
+      err.httpStatus = res.status;
+      throw err;
+    }
+    const json = await res.json();
+    if (json.code !== 0) {
+      const err = new Error(json.message || `B站接口返回错误 (${json.code})`);
+      err.code = json.code;
+      throw err;
+    }
+    return json.data;
+  }
+
+  async function warmupBiliCookies(force = false) {
+    if (!force && Date.now() - lastWarmupAt < 30 * 1000) return;
+    lastWarmupAt = Date.now();
+    try {
+      await fetch("https://www.bilibili.com/", {
+        method: "GET",
+        credentials: "include",
+      });
+    } catch {}
+  }
+
+  async function getWbiMixinKey(forceRefresh = false) {
+    if (!forceRefresh && wbiCache.mixinKey && Date.now() - wbiCache.fetchedAt < 30 * 60 * 1000) {
+      return wbiCache.mixinKey;
+    }
+    const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+      credentials: "include",
+    });
+    const json = await res.json();
+    const imgUrl = json?.data?.wbi_img?.img_url || "";
+    const subUrl = json?.data?.wbi_img?.sub_url || "";
+    const imgKey = imgUrl.slice(imgUrl.lastIndexOf("/") + 1, imgUrl.lastIndexOf("."));
+    const subKey = subUrl.slice(subUrl.lastIndexOf("/") + 1, subUrl.lastIndexOf("."));
+    const rawKey = imgKey + subKey;
+    if (!rawKey) throw new Error("无法获取 WBI 密钥");
+    const mixinKey = MIXIN_KEY_ENC_TAB.map((i) => rawKey[i] || "").join("").slice(0, 32);
+    wbiCache = { mixinKey, fetchedAt: Date.now() };
+    return mixinKey;
+  }
+
+  async function signWbiParams(params, forceRefresh = false) {
+    const mixinKey = await getWbiMixinKey(forceRefresh);
+    const wts = Math.floor(Date.now() / 1000);
+    const merged = { ...params, wts };
+    const query = Object.keys(merged)
+      .sort()
+      .map((k) => {
+        const val = String(merged[k]).replace(/[!'()*]/g, "");
+        return `${encodeURIComponent(k)}=${encodeURIComponent(val)}`;
+      })
+      .join("&");
+    const wRid = md5(query + mixinKey);
+    return `${query}&w_rid=${wRid}`;
+  }
+
+  function mapSearchItems(rawList) {
+    return (Array.isArray(rawList) ? rawList : [])
+      .filter((item) => item?.bvid)
+      .map((item) => ({
+        bvid: item.bvid,
+        url: `https://www.bilibili.com/video/${item.bvid}/`,
+        title: stripHtml(item.title),
+        author: item.author || "Bilibili 创作者",
+        cover: normalizeCover(item.pic),
+        duration: parseDurationText(item.duration),
+        play: Number(item.play) || 0,
+      }));
+  }
+
+  function isRiskControlError(err) {
+    return (
+      err?.httpStatus === 412 ||
+      err?.code === -412 ||
+      err?.code === -352 ||
+      err?.code === -403
+    );
+  }
+
+  /**
+   * 站内搜索 B 站视频（带缓存、风控预热重试、wbi/search/all/v2 降级）
+   */
+  async function searchVideos({ keyword, page = 1, tids = 0, bypassCache = false }) {
+    const q = String(keyword || "").trim();
+    if (!q) return { items: [], page: 1, numPages: 0, total: 0 };
+
+    const pNum = Number(page) || 1;
+    const tidNum = Number(tids) || 0;
+    const cacheKey = `${q}|${pNum}|${tidNum}`;
+
+    if (!bypassCache && searchCache.has(cacheKey)) {
+      const cached = searchCache.get(cacheKey);
+      if (Date.now() - cached.ts < SEARCH_CACHE_TTL) {
+        return cached.data;
+      }
+      searchCache.delete(cacheKey);
+    }
+
+    const baseParams = {
+      search_type: "video",
+      keyword: q,
+      page: pNum,
+      page_size: 20,
+      order: "totalrank",
+      platform: "pc",
+      highlight: 1,
+      single_column: 0,
+      web_location: "1430654",
+    };
+    if (tidNum > 0) {
+      baseParams.tids = tidNum;
+    }
+
+    let resultData = null;
+    let lastError = null;
+
+    const tryTypeSearch = async (forceRefreshWbi) => {
+      const signed = await signWbiParams(baseParams, forceRefreshWbi);
+      const data = await biliFetch(
+        `https://api.bilibili.com/x/web-interface/wbi/search/type?${signed}`
+      );
+      const items = mapSearchItems(data?.result);
+      return {
+        items,
+        page: Number(data?.page) || pNum,
+        numPages: Number(data?.numPages) || 1,
+        total: Number(data?.numResults) || items.length,
+      };
+    };
+
+    const tryAllSearch = async (forceRefreshWbi) => {
+      const allParams = {
+        keyword: q,
+        page: pNum,
+        page_size: 20,
+        web_location: "1430654",
+      };
+      const signed = await signWbiParams(allParams, forceRefreshWbi);
+      const data = await biliFetch(
+        `https://api.bilibili.com/x/web-interface/wbi/search/all/v2?${signed}`
+      );
+      const videoBlock = (Array.isArray(data?.result) ? data.result : []).find(
+        (blk) => blk?.result_type === "video"
+      );
+      const items = mapSearchItems(videoBlock?.data);
+      return {
+        items,
+        page: Number(data?.page) || pNum,
+        numPages: Number(data?.numPages) || 1,
+        total: Number(data?.numResults) || items.length,
+      };
+    };
+
+    // 1. 首选 wbi/search/type
+    try {
+      resultData = await tryTypeSearch(false);
+    } catch (err1) {
+      lastError = err1;
+      // 2. 若遇到风控/签名失效，预热 Cookie + 强制刷新 WBI 密钥后重试一次
+      if (isRiskControlError(err1)) {
+        wbiCache = { mixinKey: "", fetchedAt: 0 };
+        await warmupBiliCookies(true);
+        try {
+          resultData = await tryTypeSearch(true);
+        } catch (err2) {
+          lastError = err2;
+        }
+      }
+    }
+
+    // 3. 仍失败时降级到综合搜索 wbi/search/all/v2（风控相对宽松）
+    if (!resultData) {
+      try {
+        resultData = await tryAllSearch(false);
+      } catch (err3) {
+        lastError = err3;
+      }
+    }
+
+    if (!resultData) {
+      if (isRiskControlError(lastError)) {
+        const codeTag = lastError?.code || lastError?.httpStatus || -412;
+        throw new Error(`触发 B 站临时风控 (${codeTag})，请稍等几秒或在浏览器打开一下 bilibili.com 后重试`);
+      }
+      throw new Error(lastError?.message || "搜索失败，请稍后重试");
+    }
+
+    // 写入短时缓存
+    searchCache.set(cacheKey, { data: resultData, ts: Date.now() });
+    if (searchCache.size > MAX_SEARCH_CACHE) {
+      const firstKey = searchCache.keys().next().value;
+      searchCache.delete(firstKey);
+    }
+
+    return resultData;
+  }
+
+  /**
+   * 解析单个 BV 视频的分 P 和所属 UP 主合集
+   */
+  async function fetchVideoCollections(bvid) {
+    const data = await biliFetch(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`
+    );
+    const collections = [];
+    const cover = normalizeCover(data.pic);
+    const author = data.owner?.name || "Bilibili 创作者";
+
+    // 1. UP 主视频合集 (ugc_season)
+    if (data.ugc_season && Array.isArray(data.ugc_season.sections)) {
+      const tracks = [];
+      for (const sec of data.ugc_season.sections) {
+        for (const ep of sec.episodes || []) {
+          if (!ep?.bvid) continue;
+          tracks.push({
+            bvid: ep.bvid,
+            p: 1,
+            url: `https://www.bilibili.com/video/${ep.bvid}/`,
+            title: ep.title || ep.arc?.title || "未知视频",
+            author: ep.arc?.author?.name || author,
+            cover: normalizeCover(ep.arc?.pic || cover),
+            duration: Number(ep.arc?.duration || ep.page?.duration) || 0,
+          });
+        }
+      }
+      if (tracks.length > 0) {
+        collections.push({
+          type: "season",
+          label: "UP主合集",
+          name: data.ugc_season.title || data.title || "B站合集",
+          tracks,
+        });
+      }
+    }
+
+    // 2. 多 P 分集视频
+    if (Array.isArray(data.pages) && data.pages.length > 1) {
+      const tracks = data.pages.map((pg) => {
+        const pNum = Number(pg.page) || 1;
+        return {
+          bvid: data.bvid,
+          p: pNum,
+          url:
+            pNum > 1
+              ? `https://www.bilibili.com/video/${data.bvid}/?p=${pNum}`
+              : `https://www.bilibili.com/video/${data.bvid}/`,
+          title: pg.part ? `${pg.part}` : `${data.title} (P${pNum})`,
+          author,
+          cover,
+          duration: Number(pg.duration) || 0,
+        };
+      });
+      collections.push({
+        type: "pages",
+        label: "视频分P",
+        name: data.title || "多P视频",
+        tracks,
+      });
+    }
+
+    // 3. 单视频兜底
+    if (!collections.length) {
+      collections.push({
+        type: "single",
+        label: "单个视频",
+        name: data.title || "B站视频",
+        tracks: [
+          {
+            bvid: data.bvid,
+            p: 1,
+            url: `https://www.bilibili.com/video/${data.bvid}/`,
+            title: data.title || "未知视频",
+            author,
+            cover,
+            duration: Number(data.duration) || 0,
+          },
+        ],
+      });
+    }
+
+    return { collections, videoTitle: data.title || "" };
+  }
+
+  /**
+   * 解析 B 站收藏夹（最多拉取 5 页 = 100 首）
+   */
+  async function fetchFavList(fid) {
+    const tracks = [];
+    let name = `B站收藏夹 ${fid}`;
+    let page = 1;
+    let hasMore = true;
+
+    while (hasMore && page <= 5) {
+      const data = await biliFetch(
+        `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${encodeURIComponent(fid)}&pn=${page}&ps=20&platform=web`
+      );
+      if (page === 1 && data?.info?.title) {
+        name = data.info.title;
+      }
+      const medias = Array.isArray(data?.medias) ? data.medias : [];
+      for (const m of medias) {
+        if (!m?.bvid || m.attr === 9) continue; // 跳过已失效视频
+        tracks.push({
+          bvid: m.bvid,
+          p: 1,
+          url: `https://www.bilibili.com/video/${m.bvid}/`,
+          title: m.title || "未知视频",
+          author: m.upper?.name || "Bilibili 创作者",
+          cover: normalizeCover(m.cover),
+          duration: Number(m.duration) || 0,
+        });
+      }
+      hasMore = Boolean(data?.has_more);
+      page += 1;
+    }
+
+    return {
+      collections: [
+        {
+          type: "fav",
+          label: "B站收藏夹",
+          name,
+          tracks,
+        },
+      ],
+    };
+  }
+
+  /**
+   * 解析 UP 主空间合集链接（mid + season_id）
+   */
+  async function fetchSpaceSeason(mid, sid) {
+    const tracks = [];
+    let name = `UP主合集 ${sid}`;
+    let page = 1;
+    let total = 0;
+
+    while (page <= 4) {
+      const data = await biliFetch(
+        `https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?mid=${encodeURIComponent(mid)}&season_id=${encodeURIComponent(sid)}&page_num=${page}&page_size=30`
+      );
+      if (page === 1 && data?.meta?.name) {
+        name = data.meta.name;
+      }
+      total = Number(data?.page?.total) || 0;
+      const archives = Array.isArray(data?.archives) ? data.archives : [];
+      for (const arc of archives) {
+        if (!arc?.bvid) continue;
+        tracks.push({
+          bvid: arc.bvid,
+          p: 1,
+          url: `https://www.bilibili.com/video/${arc.bvid}/`,
+          title: arc.title || "未知视频",
+          author: data?.meta?.author || "Bilibili 创作者",
+          cover: normalizeCover(arc.pic),
+          duration: Number(arc.duration) || 0,
+        });
+      }
+      if (!archives.length || tracks.length >= total) break;
+      page += 1;
+    }
+
+    return {
+      collections: [
+        {
+          type: "season",
+          label: "UP主合集",
+          name,
+          tracks,
+        },
+      ],
+    };
+  }
+
+  /**
+   * 智能解析用户输入（BV号 / 视频链接 / 收藏夹链接 / UP主合集链接）
+   */
+  async function resolveCollectionInput(rawInput) {
+    const input = String(rawInput || "").trim();
+    if (!input) throw new Error("请输入 B 站视频链接、BV 号、合集或收藏夹链接");
+
+    // 1. 收藏夹 fid
+    const fidMatch =
+      input.match(/[?&](?:fid|media_id)=(\d+)/i) ||
+      input.match(/^fid[:：]?(\d+)$/i);
+    if (fidMatch) {
+      return fetchFavList(fidMatch[1]);
+    }
+
+    // 2. UP 主空间合集 (space.bilibili.com/<mid>/...sid=<sid> 或 lists/<sid>)
+    const midMatch = input.match(/space\.bilibili\.com\/(\d+)/i);
+    const sidMatch =
+      input.match(/[?&](?:sid|season_id)=(\d+)/i) ||
+      input.match(/\/lists\/(\d+)/i);
+    if (midMatch && sidMatch) {
+      return fetchSpaceSeason(midMatch[1], sidMatch[1]);
+    }
+
+    // 3. BV 号（链接或纯 BV 字符串）
+    const bvMatch = input.match(/(BV[0-9A-Za-z]{10})/i);
+    if (bvMatch) {
+      return fetchVideoCollections(bvMatch[1]);
+    }
+
+    throw new Error("未识别到 BV 号、收藏夹 fid 或合集 sid，请粘贴完整的 B 站链接");
+  }
+
+  const AUDIO_QUALITY_MAP = {
+    30216: "64k AAC",
+    30232: "132k AAC",
+    30280: "192k AAC",
+    30250: "杜比全景声",
+    30251: "Hi-Res 无损",
+  };
+
+  /**
+   * 解析指定 BV + 分P 的 DASH 纯音频流直链（含备用节点列表）
+   */
+  async function resolveAudioStream({ bvid, p = 1, url = "" }) {
+    let targetBvid = String(bvid || "").trim();
+    let targetP = Number.parseInt(p, 10) || 1;
+
+    if (!targetBvid && url) {
+      const m = String(url).match(/(BV[0-9A-Za-z]{10})/i);
+      if (m) targetBvid = m[1];
+      try {
+        const u = new URL(url);
+        const qp = Number.parseInt(u.searchParams.get("p") || "1", 10);
+        if (Number.isFinite(qp) && qp > 0) targetP = qp;
+      } catch {}
+    }
+
+    if (!targetBvid) {
+      throw new Error("缺少有效的 BV 号，无法解析音频流");
+    }
+
+    const viewData = await biliFetch(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(targetBvid)}`
+    );
+    const pages = Array.isArray(viewData?.pages) ? viewData.pages : [];
+    const pageObj =
+      pages.find((pg) => Number(pg.page) === targetP) ||
+      pages[targetP - 1] ||
+      pages[0];
+    const cid = pageObj?.cid || viewData?.cid;
+    if (!cid) {
+      throw new Error("未找到该视频的音频轨道信息 (cid)");
+    }
+
+    const playParams = {
+      bvid: targetBvid,
+      cid,
+      qn: 80,
+      fnval: 16,
+      fnver: 0,
+      fourk: 0,
+    };
+
+    let playData = null;
+    try {
+      const signed = await signWbiParams(playParams);
+      playData = await biliFetch(`https://api.bilibili.com/x/player/wbi/playurl?${signed}`);
+    } catch {
+      const qs = new URLSearchParams(
+        Object.entries(playParams).map(([k, v]) => [k, String(v)])
+      ).toString();
+      playData = await biliFetch(`https://api.bilibili.com/x/player/playurl?${qs}`);
+    }
+
+    const urls = [];
+    const seen = new Set();
+    const pushUrl = (u) => {
+      if (u && typeof u === "string" && !seen.has(u)) {
+        seen.add(u);
+        urls.push(u.startsWith("http://") ? u.replace("http://", "https://") : u);
+      }
+    };
+
+    let qualityLabel = "标准音质";
+    let bandwidth = 0;
+    let mimeType = "audio/mp4";
+    let ext = "m4a";
+
+    const dashAudios = Array.isArray(playData?.dash?.audio) ? [...playData.dash.audio] : [];
+    if (dashAudios.length > 0) {
+      dashAudios.sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
+      const best = dashAudios[0];
+      bandwidth = Number(best.bandwidth) || 0;
+      mimeType = best.mimeType || best.mime_type || "audio/mp4";
+      if (mimeType.includes("flac")) ext = "flac";
+      else if (mimeType.includes("webm")) ext = "webm";
+      else if (mimeType.includes("mpeg")) ext = "mp3";
+      else ext = "m4a";
+      qualityLabel =
+        AUDIO_QUALITY_MAP[best.id] ||
+        (bandwidth > 0 ? `${Math.round(bandwidth / 1000)}k AAC` : "DASH 音频");
+
+      for (const stream of dashAudios) {
+        pushUrl(stream.baseUrl || stream.base_url);
+        const backups = stream.backupUrl || stream.backup_url || [];
+        if (Array.isArray(backups)) {
+          backups.forEach(pushUrl);
+        }
+      }
+    } else if (Array.isArray(playData?.durl) && playData.durl.length > 0) {
+      qualityLabel = "兼容流";
+      const firstUrl = String(playData.durl[0]?.url || "");
+      if (/\.flv(\?|$)/i.test(firstUrl)) {
+        mimeType = "video/x-flv";
+        ext = "flv";
+      } else {
+        mimeType = "video/mp4";
+        ext = "mp4";
+      }
+      for (const d of playData.durl) {
+        pushUrl(d.url);
+        if (Array.isArray(d.backup_url)) d.backup_url.forEach(pushUrl);
+      }
+    }
+
+    if (!urls.length) {
+      throw new Error("未获取到可播放的音频流（可能是大会员/版权受限内容）");
+    }
+
+    const duration =
+      Number(playData?.dash?.duration) ||
+      Number(pageObj?.duration) ||
+      Number(viewData?.duration) ||
+      0;
+
+    return {
+      bvid: targetBvid,
+      p: targetP,
+      cid,
+      urls,
+      qualityLabel,
+      bandwidth,
+      mimeType,
+      ext,
+      duration,
+      title:
+        pages.length > 1 && pageObj?.part
+          ? pageObj.part
+          : viewData?.title || "未知视频",
+      author: viewData?.owner?.name || "Bilibili 创作者",
+      cover: normalizeCover(viewData?.pic),
+    };
+  }
+
+  async function openOrFocusPlayer(extraHash = "") {
+    const baseUrl = chrome.runtime.getURL("pages/player.html");
+    const targetUrl = extraHash ? `${baseUrl}${extraHash}` : baseUrl;
+    const tabs = await chrome.tabs.query({ url: `${baseUrl}*` });
+    if (tabs.length > 0 && tabs[0].id) {
+      const existing = tabs[0];
+      if (extraHash) {
+        await chrome.tabs.update(existing.id, { url: targetUrl, active: true });
+      } else {
+        await chrome.tabs.update(existing.id, { active: true });
+      }
+      if (existing.windowId) {
+        await chrome.windows.update(existing.windowId, { focused: true });
+      }
+      return existing;
+    }
+    return chrome.tabs.create({ url: targetUrl });
+  }
+
+  chrome.commands.onCommand.addListener(async (command) => {
+    if (command !== "toggle-bilimusic") return;
+    await openOrFocusPlayer();
+  });
+
+  function decodeHtmlEntities(str) {
+    return String(str || "")
+      .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+      .replace(/&apos;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+  }
+
+  function parseJsonOrJsonp(text) {
+    const trimmed = String(text || "").trim();
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      const m = trimmed.match(/^[a-zA-Z0-9_$]+\(([\s\S]+)\);?$/);
+      if (m) return JSON.parse(m[1]);
+      throw new Error("返回数据不是有效 JSON");
+    }
+  }
+
+  async function searchLrclib(trackName, artistName) {
+    const params = new URLSearchParams();
+    if (artistName) {
+      params.set("track_name", trackName);
+      params.set("artist_name", artistName);
+    } else {
+      params.set("q", trackName);
+    }
+    const res = await fetch(`https://lrclib.net/api/search?${params.toString()}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`LRCLIB HTTP ${res.status}`);
+    const list = await res.json();
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item) => item && (item.syncedLyrics || item.plainLyrics))
+      .slice(0, 12)
+      .map((item) => ({
+        uid: `lrclib_${item.id}`,
+        source: "lrclib",
+        sourceLabel: "LRCLIB",
+        id: String(item.id),
+        title: String(item.trackName || item.name || ""),
+        artist: String(item.artistName || ""),
+        album: String(item.albumName || ""),
+        duration: Number(item.duration) || 0,
+        hasSynced: Boolean(item.syncedLyrics),
+        lyric: item.syncedLyrics || item.plainLyrics || "",
+      }));
+  }
+
+  async function searchNeteaseLyrics(keyword) {
+    const url = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(keyword)}&type=1&limit=12`;
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error(`网易云 HTTP ${res.status}`);
+    const json = await res.json();
+    const songs = json?.result?.songs;
+    if (!Array.isArray(songs)) return [];
+    return songs.map((s) => ({
+      uid: `netease_${s.id}`,
+      source: "netease",
+      sourceLabel: "网易云",
+      id: String(s.id),
+      title: String(s.name || ""),
+      artist: Array.isArray(s.artists) ? s.artists.map((a) => a.name).join(" / ") : "",
+      album: String(s.album?.name || ""),
+      duration: Number.isFinite(s.duration) ? Math.round(s.duration / 1000) : 0,
+      hasSynced: null,
+      lyric: "",
+    }));
+  }
+
+  async function fetchNeteaseLyricDetail(songId) {
+    const url = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(songId)}&lv=1&kv=1&tv=-1`;
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error(`网易云歌词 HTTP ${res.status}`);
+    const json = await res.json();
+    const lrc = json?.lrc?.lyric || "";
+    const tlyric = json?.tlyric?.lyric || "";
+    if (!lrc.trim()) throw new Error("该条目暂无歌词");
+    return { lyric: lrc, tlyric };
+  }
+
+  async function searchQqLyrics(keyword) {
+    const url = `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${encodeURIComponent(keyword)}&format=json&n=12`;
+    const res = await fetch(url, { headers: { Accept: "application/json, text/plain, */*" } });
+    if (!res.ok) throw new Error(`QQ音乐 HTTP ${res.status}`);
+    const json = parseJsonOrJsonp(await res.text());
+    const songs = json?.data?.song?.list;
+    if (!Array.isArray(songs)) return [];
+    return songs
+      .filter((s) => s?.songmid)
+      .map((s) => ({
+        uid: `qq_${s.songmid}`,
+        source: "qq",
+        sourceLabel: "QQ音乐",
+        id: String(s.songmid),
+        title: decodeHtmlEntities(s.songname || ""),
+        artist: Array.isArray(s.singer)
+          ? s.singer.map((a) => decodeHtmlEntities(a.name || "")).join(" / ")
+          : "",
+        album: decodeHtmlEntities(s.albumname || ""),
+        duration: Number(s.interval) || 0,
+        hasSynced: null,
+        lyric: "",
+      }));
+  }
+
+  async function fetchQqLyricDetail(songmid) {
+    const url = `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(songmid)}&format=json&nobase64=1`;
+    const res = await fetch(url, { headers: { Accept: "application/json, text/plain, */*" } });
+    if (!res.ok) throw new Error(`QQ音乐歌词 HTTP ${res.status}`);
+    const json = parseJsonOrJsonp(await res.text());
+    const lyric = decodeHtmlEntities(json?.lyric || "");
+    const tlyric = decodeHtmlEntities(json?.trans || "");
+    if (!lyric.trim()) throw new Error("该条目暂无歌词");
+    return { lyric, tlyric };
+  }
+
+  function scoreLyricCandidate(item, queryTrack, queryArtist, targetDuration) {
+    let score = 0;
+    const tLow = item.title.toLowerCase();
+    const aLow = item.artist.toLowerCase();
+    const qt = queryTrack.toLowerCase();
+    const qa = queryArtist.toLowerCase();
+
+    if (qt && tLow === qt) score += 35;
+    else if (qt && tLow.includes(qt)) score += 18;
+
+    if (qa && aLow === qa) score += 25;
+    else if (qa && aLow.includes(qa)) score += 14;
+
+    if (item.hasSynced === true) score += 16;
+    if (item.hasSynced === false) score -= 12;
+
+    if (Number.isFinite(targetDuration) && targetDuration > 0 && item.duration > 0) {
+      const diff = Math.abs(item.duration - targetDuration);
+      if (diff <= 2) score += 32;
+      else if (diff <= 5) score += 18;
+      else if (diff <= 10) score += 6;
+      else if (diff > 30) score -= 15;
+    }
+
+    // 优先正式版（除非用户搜索词本身含 Live / 翻唱 / 伴奏）
+    const versionNoise = /(live|伴奏|纯音乐|翻唱|dj版|remix|现场)/i;
+    if (versionNoise.test(item.title) && !versionNoise.test(queryTrack)) {
+      score -= 10;
+    }
+    return score;
+  }
+
+  /**
+   * 并行检索 LRCLIB + 网易云 + QQ 音乐 3 个公开歌词源并按匹配度排序
+   */
+  async function searchLyricsMultiSource({ trackName = "", artistName = "", targetDuration = 0 }) {
+    const qTrack = String(trackName || "").trim();
+    const qArtist = String(artistName || "").trim();
+    const combined = [qTrack, qArtist].filter(Boolean).join(" ").trim();
+    if (!combined) return { items: [], sourceStatus: {} };
+
+    const [rLrc, rNet, rQq] = await Promise.allSettled([
+      searchLrclib(qTrack || combined, qArtist),
+      searchNeteaseLyrics(combined),
+      searchQqLyrics(combined),
+    ]);
+
+    const sourceStatus = {
+      lrclib: rLrc.status === "fulfilled" ? rLrc.value.length : -1,
+      netease: rNet.status === "fulfilled" ? rNet.value.length : -1,
+      qq: rQq.status === "fulfilled" ? rQq.value.length : -1,
+    };
+
+    const all = [
+      ...(rLrc.status === "fulfilled" ? rLrc.value : []),
+      ...(rNet.status === "fulfilled" ? rNet.value : []),
+      ...(rQq.status === "fulfilled" ? rQq.value : []),
+    ];
+
+    all.sort(
+      (a, b) =>
+        scoreLyricCandidate(b, qTrack, qArtist, targetDuration) -
+        scoreLyricCandidate(a, qTrack, qArtist, targetDuration)
+    );
+
+    return { items: all.slice(0, 30), sourceStatus };
+  }
+
+  async function fetchLyricDetail({ source, id, lyric = "" }) {
+    if (source === "lrclib") {
+      if (!lyric) throw new Error("LRCLIB 条目缺少歌词内容");
+      return { lyric, tlyric: "" };
+    }
+    if (source === "netease") return fetchNeteaseLyricDetail(id);
+    if (source === "qq") return fetchQqLyricDetail(id);
+    throw new Error("未知歌词来源");
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === "BILIMUSIC_API_LYRIC_SEARCH") {
+      searchLyricsMultiSource(msg.payload || {})
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "歌词搜索失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_LYRIC_GET") {
+      fetchLyricDetail(msg.payload || {})
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "获取歌词失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_OPEN_PLAYER") {
+      openOrFocusPlayer(msg.payload?.extraHash || "")
+        .then(() => reply({ ok: true }))
+        .catch((err) => reply({ ok: false, error: err?.message || "无法打开播放器" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_GET_AUDIO") {
+      resolveAudioStream(msg.payload || {})
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "获取音频流失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_SEARCH") {
+      searchVideos(msg.payload || {})
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "搜索失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_RESOLVE_COLLECTION") {
+      resolveCollectionInput(msg.payload?.input)
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "解析合集失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_VIDEO_INFO") {
+      fetchVideoCollections(msg.payload?.bvid)
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "获取视频信息失败" }));
+      return true;
+    }
+  });
+})();

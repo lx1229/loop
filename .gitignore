@@ -1,0 +1,11 @@
+# Chrome / macOS / Editor artifacts
+.DS_Store
+Thumbs.db
+_metadata/
+*.log
+*.crx
+*.pem
+*.zip
+node_modules/
+.vscode/
+.idea/
