@@ -93,6 +93,7 @@
         activeTab: "home",
         activePlaylistId: DEFAULT_PLAYLIST_ID,
         theme: "dark", // dark | light
+        windowMode: "popup", // popup | tab
         playMode: "loop", // order | loop | single | shuffle
         volume: 0.7,
         autoPlayNext: true,
@@ -210,6 +211,7 @@
         activeTab: validTabs.has(rawMem.activeTab) ? rawMem.activeTab : "home",
         activePlaylistId,
         theme: rawMem.theme === "light" ? "light" : "dark",
+        windowMode: rawMem.windowMode === "tab" ? "tab" : "popup",
         playMode: validModes.has(rawMem.playMode) ? rawMem.playMode : "loop",
         volume:
           Number.isFinite(rawMem.volume) && rawMem.volume >= 0 && rawMem.volume <= 1

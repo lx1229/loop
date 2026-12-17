@@ -8,9 +8,62 @@
 
   let wbiCache = { mixinKey: "", fetchedAt: 0 };
   let lastWarmupAt = 0;
+  let dynamicRulesPromise = null;
   const searchCache = new Map(); // key -> { data, ts }
   const SEARCH_CACHE_TTL = 2 * 60 * 1000;
   const MAX_SEARCH_CACHE = 50;
+
+  /**
+   * 动态注册 declarativeNetRequest 改头规则，并通过 initiatorDomains
+   * 严格限定仅对当前 LOOP 扩展发起的请求生效，避免影响正常网页（如 B 站登录）。
+   */
+  async function syncDynamicHeaderRules() {
+    if (!chrome.declarativeNetRequest?.updateDynamicRules) return;
+    const extId = chrome.runtime.id;
+    if (!extId) return;
+
+    const res = await fetch(chrome.runtime.getURL("rules/referer-rules.json"));
+    const rawRules = await res.json();
+    const rules = (Array.isArray(rawRules) ? rawRules : []).map((rule) => ({
+      ...rule,
+      condition: {
+        ...rule.condition,
+        initiatorDomains: [extId],
+      },
+    }));
+
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeRuleIds = existing.map((r) => r.id);
+
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds,
+      addRules: rules,
+    });
+  }
+
+  function ensureDynamicHeaderRules() {
+    if (!dynamicRulesPromise) {
+      dynamicRulesPromise = syncDynamicHeaderRules().catch((err) => {
+        dynamicRulesPromise = null;
+        console.warn("[LOOP] Failed to sync header rules:", err);
+      });
+    }
+    return dynamicRulesPromise;
+  }
+
+  chrome.runtime.onInstalled.addListener(() => {
+    dynamicRulesPromise = null;
+    ensureDynamicHeaderRules();
+    setupContextMenus(true);
+  });
+
+  chrome.runtime.onStartup.addListener(() => {
+    dynamicRulesPromise = null;
+    ensureDynamicHeaderRules();
+    setupContextMenus(true);
+  });
+
+  ensureDynamicHeaderRules();
 
   /**
    * 轻量级纯 JS MD5（用于 B 站 WBI 接口签名）
@@ -156,6 +209,7 @@
   }
 
   async function biliFetch(url) {
+    await ensureDynamicHeaderRules();
     const res = await fetch(url, {
       credentials: "include",
       headers: {
@@ -179,6 +233,7 @@
   async function warmupBiliCookies(force = false) {
     if (!force && Date.now() - lastWarmupAt < 30 * 1000) return;
     lastWarmupAt = Date.now();
+    await ensureDynamicHeaderRules();
     try {
       await fetch("https://www.bilibili.com/", {
         method: "GET",
@@ -191,6 +246,7 @@
     if (!forceRefresh && wbiCache.mixinKey && Date.now() - wbiCache.fetchedAt < 30 * 60 * 1000) {
       return wbiCache.mixinKey;
     }
+    await ensureDynamicHeaderRules();
     const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
       credentials: "include",
     });
@@ -449,7 +505,7 @@
   }
 
   /**
-   * 解析 B 站收藏夹（最多拉取 5 页 = 100 首）
+   * 解析 B 站收藏夹（含已登录账号的私密收藏夹，最多拉取 10 页 = 200 首）
    */
   async function fetchFavList(fid) {
     const tracks = [];
@@ -457,7 +513,7 @@
     let page = 1;
     let hasMore = true;
 
-    while (hasMore && page <= 5) {
+    while (hasMore && page <= 10) {
       const data = await biliFetch(
         `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${encodeURIComponent(fid)}&pn=${page}&ps=20&platform=web`
       );
@@ -491,6 +547,84 @@
         },
       ],
     };
+  }
+
+  /**
+   * 获取当前浏览器中已登录的 B 站账号信息
+   */
+  async function fetchCurrentBiliUser() {
+    await ensureDynamicHeaderRules();
+    const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+      credentials: "include",
+      headers: { Accept: "application/json, text/plain, */*" },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const data = json?.data || {};
+    return {
+      isLogin: Boolean(data.isLogin),
+      mid: data.mid ? String(data.mid) : "",
+      uname: String(data.uname || ""),
+      face: normalizeCover(data.face || ""),
+    };
+  }
+
+  /**
+   * 同步当前登录账号的「稍后再看」列表
+   */
+  async function fetchWatchLater() {
+    const user = await fetchCurrentBiliUser();
+    if (!user.isLogin) {
+      throw new Error("请先在 Chrome 中登录 bilibili.com 后再同步「稍后再看」");
+    }
+    const data = await biliFetch("https://api.bilibili.com/x/v2/history/toview");
+    const list = Array.isArray(data?.list) ? data.list : [];
+    const tracks = list
+      .filter((item) => item?.bvid)
+      .map((item) => ({
+        bvid: item.bvid,
+        p: 1,
+        url: `https://www.bilibili.com/video/${item.bvid}/`,
+        title: item.title || "未知视频",
+        author: item.owner?.name || "Bilibili 创作者",
+        cover: normalizeCover(item.pic),
+        duration: Number(item.duration) || 0,
+      }));
+
+    return {
+      user,
+      collections: [
+        {
+          type: "toview",
+          label: "稍后再看",
+          name: "B站稍后再看",
+          tracks,
+        },
+      ],
+    };
+  }
+
+  /**
+   * 获取当前登录账号创建的全部收藏夹（包含私密收藏夹）
+   */
+  async function fetchMyFavFolders() {
+    const user = await fetchCurrentBiliUser();
+    if (!user.isLogin || !user.mid) {
+      throw new Error("请先在 Chrome 中登录 bilibili.com 后再读取个人收藏夹");
+    }
+    const data = await biliFetch(
+      `https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=${encodeURIComponent(user.mid)}`
+    );
+    const list = Array.isArray(data?.list) ? data.list : [];
+    const folders = list
+      .filter((f) => f && f.id)
+      .map((f) => ({
+        id: String(f.id),
+        title: String(f.title || "未命名收藏夹"),
+        count: Number(f.media_count) || 0,
+        isPrivate: Boolean((Number(f.attr) || 0) & 1),
+      }));
+    return { user, folders };
   }
 
   /**
@@ -540,11 +674,16 @@
   }
 
   /**
-   * 智能解析用户输入（BV号 / 视频链接 / 收藏夹链接 / UP主合集链接）
+   * 智能解析用户输入（BV号 / 视频链接 / 收藏夹链接 / UP主合集链接 / 稍后再看）
    */
   async function resolveCollectionInput(rawInput) {
     const input = String(rawInput || "").trim();
     if (!input) throw new Error("请输入 B 站视频链接、BV 号、合集或收藏夹链接");
+
+    // 0. 稍后再看
+    if (/watchlater|toview/i.test(input)) {
+      return fetchWatchLater();
+    }
 
     // 1. 收藏夹 fid
     const fidMatch =
@@ -714,6 +853,16 @@
     };
   }
 
+  async function getPlayerWindowMode() {
+    try {
+      const data = await chrome.storage.local.get("bm_store_v2");
+      const mode = data?.bm_store_v2?.memory?.windowMode;
+      return mode === "tab" ? "tab" : "popup";
+    } catch {
+      return "popup";
+    }
+  }
+
   async function openOrFocusPlayer(extraHash = "") {
     const baseUrl = chrome.runtime.getURL("pages/player.html");
     const targetUrl = extraHash ? `${baseUrl}${extraHash}` : baseUrl;
@@ -730,12 +879,285 @@
       }
       return existing;
     }
+
+    const windowMode = await getPlayerWindowMode();
+    if (windowMode === "popup") {
+      try {
+        return await chrome.windows.create({
+          url: targetUrl,
+          type: "popup",
+          width: 1120,
+          height: 740,
+          focused: true,
+        });
+      } catch {
+        // 降级为普通标签页
+      }
+    }
     return chrome.tabs.create({ url: targetUrl });
   }
 
   chrome.commands.onCommand.addListener(async (command) => {
     if (command !== "toggle-bilimusic") return;
     await openOrFocusPlayer();
+  });
+
+  /**
+   * 右键菜单：在 B 站任意页面右键视频链接或视频页直接选择目标歌单收藏 / 导入合集
+   */
+  let lastMenuSignature = "";
+  let menuSetupBusy = false;
+
+  async function setupContextMenus(force = false) {
+    if (!chrome.contextMenus?.create || menuSetupBusy) return;
+    menuSetupBusy = true;
+    try {
+      const data = await chrome.storage.local.get("bm_store_v2");
+      const rawPlaylists = data?.bm_store_v2?.playlists;
+      const playlists =
+        Array.isArray(rawPlaylists) && rawPlaylists.length
+          ? rawPlaylists.map((p) => ({
+              id: String(p.id),
+              name: String(p.name || "未命名歌单"),
+            }))
+          : [{ id: "pl_default", name: "默认歌单" }];
+
+      const sig = playlists.map((p) => `${p.id}:${p.name}`).join("|");
+      if (!force && sig === lastMenuSignature) return;
+      lastMenuSignature = sig;
+
+      await new Promise((resolve) => {
+        chrome.contextMenus.removeAll(() => {
+          void chrome.runtime.lastError;
+          resolve();
+        });
+      });
+
+      const createItem = (opts) =>
+        chrome.contextMenus.create(opts, () => {
+          void chrome.runtime.lastError;
+        });
+
+      createItem({
+        id: "loop_collect_link_parent",
+        title: "＋ 收藏到 LOOP 歌单",
+        contexts: ["link"],
+        documentUrlPatterns: ["https://*.bilibili.com/*"],
+        targetUrlPatterns: ["*://*.bilibili.com/video/*"],
+      });
+      for (const pl of playlists) {
+        createItem({
+          id: `loop_collect_link_pl:${pl.id}`,
+          parentId: "loop_collect_link_parent",
+          title: pl.name,
+          contexts: ["link"],
+          documentUrlPatterns: ["https://*.bilibili.com/*"],
+          targetUrlPatterns: ["*://*.bilibili.com/video/*"],
+        });
+      }
+      createItem({
+        id: "loop_import_link",
+        title: "⬇ 在 LOOP 中导入合集 / 分P",
+        contexts: ["link"],
+        documentUrlPatterns: ["https://*.bilibili.com/*"],
+        targetUrlPatterns: ["*://*.bilibili.com/video/*"],
+      });
+
+      createItem({
+        id: "loop_collect_page_parent",
+        title: "＋ 收藏当前视频到 LOOP 歌单",
+        contexts: ["page"],
+        documentUrlPatterns: ["https://*.bilibili.com/video/*"],
+      });
+      for (const pl of playlists) {
+        createItem({
+          id: `loop_collect_page_pl:${pl.id}`,
+          parentId: "loop_collect_page_parent",
+          title: pl.name,
+          contexts: ["page"],
+          documentUrlPatterns: ["https://*.bilibili.com/video/*"],
+        });
+      }
+      createItem({
+        id: "loop_import_page",
+        title: "⬇ 在 LOOP 中导入当前合集 / 分P",
+        contexts: ["page"],
+        documentUrlPatterns: ["https://*.bilibili.com/video/*"],
+      });
+    } finally {
+      menuSetupBusy = false;
+    }
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.bm_store_v2) {
+      setupContextMenus(false);
+    }
+  });
+
+  let badgeTimer = null;
+  function flashActionBadge(text, color = "#a8e600") {
+    if (!chrome.action?.setBadgeText) return;
+    chrome.action.setBadgeText({ text });
+    chrome.action.setBadgeBackgroundColor({ color });
+    if (badgeTimer) clearTimeout(badgeTimer);
+    badgeTimer = setTimeout(() => {
+      chrome.action.setBadgeText({ text: "" });
+    }, 2600);
+  }
+
+  async function notifyTabToast(tabId, text, isError = false) {
+    if (!tabId) return;
+    try {
+      await chrome.tabs.sendMessage(tabId, {
+        type: "BILIMUSIC_SHOW_TOAST",
+        text,
+        isError,
+      });
+    } catch {}
+  }
+
+  async function collectVideoUrlToPlaylist(rawUrl, tabId, targetPlaylistId = null) {
+    try {
+      const u = new URL(rawUrl);
+      const pParam = Number.parseInt(u.searchParams.get("p") || "1", 10);
+      const p = Number.isFinite(pParam) && pParam > 0 ? pParam : 1;
+      const bvMatch = u.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/i);
+      const avMatch = u.pathname.match(/\/video\/av(\d+)/i);
+      if (!bvMatch && !avMatch) {
+        throw new Error("未识别到有效的 B 站视频链接");
+      }
+
+      const apiUrl = bvMatch
+        ? `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvMatch[1])}`
+        : `https://api.bilibili.com/x/web-interface/view?aid=${encodeURIComponent(avMatch[1])}`;
+      const data = await biliFetch(apiUrl);
+      const bvid = data.bvid || (bvMatch ? bvMatch[1] : `av${avMatch[1]}`);
+      const pages = Array.isArray(data.pages) ? data.pages : [];
+      const pageObj =
+        pages.find((pg) => Number(pg.page) === p) || pages[p - 1] || pages[0];
+
+      const cleanUrl =
+        p > 1
+          ? `https://www.bilibili.com/video/${bvid}/?p=${p}`
+          : `https://www.bilibili.com/video/${bvid}/`;
+      const trackId = `${bvid}_p${p}`;
+      const title =
+        pages.length > 1 && pageObj?.part
+          ? pageObj.part
+          : data.title || "未知视频";
+      const author = data.owner?.name || "Bilibili 创作者";
+      const cover = normalizeCover(data.pic);
+      const duration = Number(pageObj?.duration || data.duration) || 0;
+
+      const stored = await chrome.storage.local.get("bm_store_v2");
+      const ts = Date.now();
+      let store = stored?.bm_store_v2;
+      if (!store || typeof store !== "object" || !Array.isArray(store.playlists) || !store.playlists.length) {
+        store = {
+          version: 2,
+          tracks: {},
+          playlists: [
+            {
+              id: "pl_default",
+              name: "默认歌单",
+              trackIds: [],
+              createdAt: ts,
+              updatedAt: ts,
+            },
+          ],
+          history: [],
+          memory: {
+            musicModeEnabled: false,
+            activeTab: "home",
+            activePlaylistId: "pl_default",
+            theme: "dark",
+            windowMode: "popup",
+            playMode: "loop",
+            volume: 0.7,
+            autoPlayNext: true,
+            autoRestoreProgress: true,
+            lastTrackId: null,
+            lastPlaylistId: "pl_default",
+            positions: {},
+            searchHistory: [],
+          },
+        };
+      }
+
+      if (!store.tracks || typeof store.tracks !== "object") store.tracks = {};
+      const existing = store.tracks[trackId];
+      store.tracks[trackId] = {
+        id: trackId,
+        bvid,
+        p,
+        url: cleanUrl,
+        title,
+        customTitle: existing?.customTitle || "",
+        author,
+        cover: cover || existing?.cover || "",
+        duration: duration || existing?.duration || 0,
+        addedAt: existing?.addedAt || ts,
+        playCount: existing?.playCount || 0,
+        lastPlayedAt: existing?.lastPlayedAt || 0,
+        lyrics: existing?.lyrics || "",
+        lyricOffset: Number.isFinite(existing?.lyricOffset) ? existing.lyricOffset : 0,
+      };
+
+      const desiredPlId = targetPlaylistId || store.memory?.activePlaylistId;
+      const targetPl =
+        store.playlists.find((pl) => pl.id === desiredPlId) ||
+        store.playlists[0];
+      const alreadyIn = targetPl.trackIds.includes(trackId);
+      if (!alreadyIn) {
+        targetPl.trackIds.unshift(trackId);
+        targetPl.updatedAt = ts;
+      }
+
+      await chrome.storage.local.set({
+        bm_store_v2: store,
+        bm_last_writer: `ctx_${ts}`,
+      });
+
+      flashActionBadge("✓", "#a8e600");
+      const shortTitle = title.length > 22 ? `${title.slice(0, 22)}…` : title;
+      await notifyTabToast(
+        tabId,
+        alreadyIn
+          ? `LOOP：「${shortTitle}」已在「${targetPl.name}」中`
+          : `LOOP：已收藏「${shortTitle}」到「${targetPl.name}」`
+      );
+    } catch (err) {
+      flashActionBadge("!", "#e53935");
+      await notifyTabToast(
+        tabId,
+        `LOOP 收藏失败：${err?.message || "无法解析视频信息"}`,
+        true
+      );
+    }
+  }
+
+  chrome.contextMenus?.onClicked.addListener((info, tab) => {
+    const menuId = String(info.menuItemId || "");
+    if (menuId.startsWith("loop_collect_link_pl:")) {
+      const plId = menuId.slice("loop_collect_link_pl:".length);
+      if (info.linkUrl) collectVideoUrlToPlaylist(info.linkUrl, tab?.id, plId);
+      return;
+    }
+    if (menuId.startsWith("loop_collect_page_pl:")) {
+      const plId = menuId.slice("loop_collect_page_pl:".length);
+      const targetUrl = info.pageUrl || tab?.url;
+      if (targetUrl) collectVideoUrlToPlaylist(targetUrl, tab?.id, plId);
+      return;
+    }
+    if (menuId === "loop_import_link" && info.linkUrl) {
+      openOrFocusPlayer(`#import=${encodeURIComponent(info.linkUrl)}`);
+      return;
+    }
+    if (menuId === "loop_import_page") {
+      const targetUrl = info.pageUrl || tab?.url;
+      if (targetUrl) openOrFocusPlayer(`#import=${encodeURIComponent(targetUrl)}`);
+    }
   });
 
   function decodeHtmlEntities(str) {
@@ -792,6 +1214,7 @@
   }
 
   async function searchNeteaseLyrics(keyword) {
+    await ensureDynamicHeaderRules();
     const url = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(keyword)}&type=1&limit=12`;
     const res = await fetch(url, { headers: { Accept: "application/json" } });
     if (!res.ok) throw new Error(`网易云 HTTP ${res.status}`);
@@ -813,6 +1236,7 @@
   }
 
   async function fetchNeteaseLyricDetail(songId) {
+    await ensureDynamicHeaderRules();
     const url = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(songId)}&lv=1&kv=1&tv=-1`;
     const res = await fetch(url, { headers: { Accept: "application/json" } });
     if (!res.ok) throw new Error(`网易云歌词 HTTP ${res.status}`);
@@ -824,6 +1248,7 @@
   }
 
   async function searchQqLyrics(keyword) {
+    await ensureDynamicHeaderRules();
     const url = `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${encodeURIComponent(keyword)}&format=json&n=12`;
     const res = await fetch(url, { headers: { Accept: "application/json, text/plain, */*" } });
     if (!res.ok) throw new Error(`QQ音乐 HTTP ${res.status}`);
@@ -849,6 +1274,7 @@
   }
 
   async function fetchQqLyricDetail(songmid) {
+    await ensureDynamicHeaderRules();
     const url = `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(songmid)}&format=json&nobase64=1`;
     const res = await fetch(url, { headers: { Accept: "application/json, text/plain, */*" } });
     if (!res.ok) throw new Error(`QQ音乐歌词 HTTP ${res.status}`);
@@ -984,6 +1410,27 @@
       fetchVideoCollections(msg.payload?.bvid)
         .then((data) => reply({ ok: true, data }))
         .catch((err) => reply({ ok: false, error: err?.message || "获取视频信息失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_WATCH_LATER") {
+      fetchWatchLater()
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "获取稍后再看失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_MY_FAV_FOLDERS") {
+      fetchMyFavFolders()
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "获取账号收藏夹失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_FAV_LIST") {
+      fetchFavList(msg.payload?.fid)
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "拉取收藏夹内容失败" }));
       return true;
     }
   });

@@ -17,7 +17,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "bilivideo.com",
+      "urlFilter": "||bilivideo.com",
       "resourceTypes": ["media", "xmlhttprequest", "other"]
     }
   },
@@ -39,7 +39,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "bilivideo.cn",
+      "urlFilter": "||bilivideo.cn",
       "resourceTypes": ["media", "xmlhttprequest", "other"]
     }
   },
@@ -57,7 +57,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "hdslb.com",
+      "urlFilter": "||hdslb.com",
       "resourceTypes": ["image", "media", "xmlhttprequest"]
     }
   },
@@ -79,7 +79,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "akamaized.net",
+      "urlFilter": "||akamaized.net",
       "resourceTypes": ["media", "xmlhttprequest", "other"]
     }
   },
@@ -101,7 +101,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "api.bilibili.com",
+      "urlFilter": "||api.bilibili.com",
       "resourceTypes": ["xmlhttprequest", "other"]
     }
   },
@@ -124,7 +124,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "api.bilibili.com/x/web-interface/wbi/search",
+      "urlFilter": "||api.bilibili.com/x/web-interface/wbi/search",
       "resourceTypes": ["xmlhttprequest", "other"]
     }
   },
@@ -146,7 +146,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "music.163.com",
+      "urlFilter": "||music.163.com",
       "resourceTypes": ["xmlhttprequest", "other"]
     }
   },
@@ -168,7 +168,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "c.y.qq.com",
+      "urlFilter": "||c.y.qq.com",
       "resourceTypes": ["xmlhttprequest", "other"]
     }
   }

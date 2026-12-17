@@ -12,7 +12,8 @@
     "storage",
     "unlimitedStorage",
     "activeTab",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "contextMenus"
   ],
   "host_permissions": [
     "https://www.bilibili.com/*",
@@ -26,15 +27,6 @@
     "https://music.163.com/*",
     "https://c.y.qq.com/*"
   ],
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "bili_referer_rules",
-        "enabled": true,
-        "path": "rules/referer-rules.json"
-      }
-    ]
-  },
   "action": {
     "default_title": "LOOP",
     "default_popup": "pages/popup.html",
@@ -49,7 +41,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.bilibili.com/*", "https://m.bilibili.com/*"],
+      "matches": ["https://*.bilibili.com/*"],
       "js": ["src/content/content.js"],
       "run_at": "document_idle"
     }

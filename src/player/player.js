@@ -316,121 +316,6 @@
     }
   }
 
-  // ==================== 沉浸模式 60fps 金琥珀粒子 & 声波画布 ====================
-  let immRafId = 0;
-  let immParticles = [];
-
-  function initImmersionParticles(w, h) {
-    const count = 46;
-    immParticles = Array.from({ length: count }, () => ({
-      x: Math.random() * w,
-      y: Math.random() * h,
-      r: 0.9 + Math.random() * 2.4,
-      vx: (Math.random() - 0.5) * 0.28,
-      vy: -0.18 - Math.random() * 0.42,
-      alpha: 0.18 + Math.random() * 0.55,
-      phase: Math.random() * Math.PI * 2,
-      warm: Math.random() > 0.3,
-    }));
-  }
-
-  function startImmersionCanvas() {
-    const canvas = $("#immersionCanvas");
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = canvas.clientWidth || window.innerWidth;
-      const h = canvas.clientHeight || window.innerHeight;
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (!immParticles.length) initImmersionParticles(w, h);
-    };
-    resize();
-
-    let t0 = performance.now();
-    const tick = (now) => {
-      if (!immersionOpen) {
-        immRafId = 0;
-        return;
-      }
-      const w = canvas.clientWidth || window.innerWidth;
-      const h = canvas.clientHeight || window.innerHeight;
-      if (Math.abs(canvas.width / Math.min(window.devicePixelRatio || 1, 2) - w) > 8) {
-        resize();
-      }
-
-      const elapsed = (now - t0) / 1000;
-      const isPlaying = !audio.paused && !playback.loading;
-      const isLight = store.memory.theme === "light";
-      const speedMul = isPlaying ? 1.55 : 0.65;
-
-      ctx.clearRect(0, 0, w, h);
-
-      // 1. 细腻金琥珀光点粒子（随深色/浅色主题自动适配色彩对比度）
-      for (const p of immParticles) {
-        p.x += p.vx * speedMul + Math.sin(elapsed * 0.7 + p.phase) * 0.14;
-        p.y += p.vy * speedMul;
-        if (p.y < -10) {
-          p.y = h + 10;
-          p.x = Math.random() * w;
-        }
-        if (p.x < -10) p.x = w + 10;
-        if (p.x > w + 10) p.x = -10;
-
-        const twinkle = 0.6 + 0.4 * Math.sin(elapsed * (isPlaying ? 2.6 : 1.2) + p.phase);
-        const a = p.alpha * twinkle;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        if (isLight) {
-          ctx.fillStyle = p.warm
-            ? `rgba(186, 130, 38, ${(a * 0.62).toFixed(3)})`
-            : `rgba(120, 102, 78, ${(a * 0.42).toFixed(3)})`;
-          ctx.shadowBlur = p.r * 4;
-          ctx.shadowColor = "rgba(196, 144, 52, 0.35)";
-        } else {
-          ctx.fillStyle = p.warm
-            ? `rgba(246, 210, 134, ${a.toFixed(3)})`
-            : `rgba(255, 245, 225, ${(a * 0.75).toFixed(3)})`;
-          ctx.shadowBlur = p.r * 5;
-          ctx.shadowColor = "rgba(232, 184, 109, 0.55)";
-        }
-        ctx.fill();
-      }
-      ctx.shadowBlur = 0;
-
-      // 2. 柔和的同心声波频率细弧（围绕左侧唱片机）
-      const cx = w * 0.28;
-      const cy = h * 0.5;
-      const baseR = Math.min(w * 0.2, h * 0.27);
-      for (let ring = 0; ring < 3; ring++) {
-        const waveR = baseR + 28 + ring * 34 + Math.sin(elapsed * (isPlaying ? 2.2 : 0.7) + ring * 1.4) * (isPlaying ? 7 : 2);
-        ctx.beginPath();
-        ctx.arc(cx, cy, waveR, 0, Math.PI * 2);
-        ctx.strokeStyle = isLight
-          ? `rgba(176, 126, 42, ${(isPlaying ? 0.16 - ring * 0.04 : 0.07 - ring * 0.015).toFixed(3)})`
-          : `rgba(243, 202, 122, ${(isPlaying ? 0.12 - ring * 0.03 : 0.05 - ring * 0.012).toFixed(3)})`;
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-
-      immRafId = requestAnimationFrame(tick);
-    };
-
-    if (immRafId) cancelAnimationFrame(immRafId);
-    immRafId = requestAnimationFrame(tick);
-  }
-
-  function stopImmersionCanvas() {
-    if (immRafId) {
-      cancelAnimationFrame(immRafId);
-      immRafId = 0;
-    }
-  }
-
   const LYRIC_FONTS = {
     serif: '"Songti SC", "Noto Serif SC", "STSong", Georgia, serif',
     sans: '-apple-system, BlinkMacSystemFont, "PingFang SC", Inter, sans-serif',
@@ -513,10 +398,8 @@
       setDrawer(false);
       applyLyricStyle();
       syncLyricsHighlight(audio.currentTime || 0, true);
-      startImmersionCanvas();
     } else {
       $("#lyricStylePopover")?.classList.remove("open");
-      stopImmersionCanvas();
     }
   }
 
@@ -838,8 +721,6 @@
       }
     });
 
-    $("#immersionBg").style.backgroundImage = t?.cover ? `url("${t.cover}")` : "none";
-
     $("#openSourceBtn").style.display = t?.url ? "inline-flex" : "none";
     $("#heroImportBtn").style.display = t?.bvid ? "inline-flex" : "none";
     $("#barAddToPl").style.display = t ? "grid" : "none";
@@ -860,6 +741,11 @@
     if (btn) {
       btn.innerHTML = next === "dark" ? ICONS.sun : ICONS.moon;
       btn.title = next === "dark" ? "切换到白天模式" : "切换到黑夜模式";
+    }
+    const immBtn = $("#immThemeToggleBtn");
+    if (immBtn) {
+      immBtn.innerHTML = next === "dark" ? ICONS.sun : ICONS.moon;
+      immBtn.title = next === "dark" ? "切换到白天模式" : "切换到黑夜模式";
     }
     const drawerBtn = $("#drawerThemeBtn");
     if (drawerBtn) {
@@ -1037,8 +923,14 @@
   }
 
   function renderMemoryBox() {
+    const winModeBtn = $("#toggleWindowMode");
     const autoNextBtn = $("#toggleAutoNext");
     const autoRestoreBtn = $("#toggleAutoRestore");
+    if (winModeBtn) {
+      const isPopup = store.memory.windowMode !== "tab";
+      winModeBtn.classList.toggle("on", isPopup);
+      winModeBtn.setAttribute("aria-checked", String(isPopup));
+    }
     if (autoNextBtn) {
       autoNextBtn.classList.toggle("on", store.memory.autoPlayNext);
       autoNextBtn.setAttribute("aria-checked", String(store.memory.autoPlayNext));
@@ -1215,6 +1107,7 @@
             </div>
           </div>
           <div class="track-artist">${esc(t.author)}</div>
+          <div class="track-dur">${t.duration ? fmt(t.duration) : "--:--"}</div>
           <div class="track-acts">
             <button class="dl" data-download-track="${esc(t.id)}" title="下载音频 (.m4a)">${ICONS.dl}</button>
             <button data-add-other="${esc(t.id)}" title="加入其他歌单">${ICONS.plus}</button>
@@ -1222,7 +1115,6 @@
             ${reorderBtns}
             ${removeBtn}
           </div>
-          <div class="track-dur">${t.duration ? fmt(t.duration) : "--:--"}</div>
         </div>`;
       })
       .join("");
@@ -1272,20 +1164,24 @@
     resEl.innerHTML =
       searchState.items
         .map((item, idx) => {
-          const metaLine = [item.author, item.duration ? fmt(item.duration) : "", fmtPlayCount(item.play)]
-            .filter(Boolean)
-            .join(" · ");
+          const durText = item.duration ? fmt(item.duration) : "--:--";
+          const playText = fmtPlayCount(item.play);
           return `<div class="s-item">
             <div class="s-thumb-wrap" data-search-play="${idx}">
               <img class="s-thumb" src="${esc(item.cover)}" referrerpolicy="no-referrer" alt="" loading="lazy">
+              ${item.duration ? `<span class="s-dur-badge mono">${esc(durText)}</span>` : ""}
               <div class="s-thumb-play">${ICONS.play}</div>
             </div>
             <div class="s-info" data-search-play="${idx}">
-              <b>${esc(item.title)}</b>
-              <small>${esc(metaLine)}</small>
+              <b title="${esc(item.title)}">${esc(item.title)}</b>
+              <div class="s-meta-row">
+                <span class="s-meta-up" title="UP主：${esc(item.author)}"><span class="s-up-tag">UP</span><span class="s-up-name">${esc(item.author)}</span></span>
+                <span class="s-meta-pill s-meta-dur" title="时长"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg><span class="mono">${esc(durText)}</span></span>
+                ${playText ? `<span class="s-meta-pill s-meta-play" title="播放量"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>${esc(playText)}</span></span>` : ""}
+              </div>
             </div>
             <div class="s-acts">
-              <button class="btn sm ghost" data-search-add="${idx}" title="加入当前目标歌单">＋ 歌单</button>
+              <button class="btn sm ghost" data-search-add="${idx}" title="选择歌单并收藏">＋ 歌单</button>
               <button class="btn sm ghost" data-search-import="${esc(item.bvid)}" title="解析分P或合集">⬇ 合集</button>
             </div>
           </div>`;
@@ -1571,17 +1467,124 @@
     toast(text.trim() ? "已保存 LRC 歌词" : "已清空该曲目歌词");
   }
 
+  let myFavFoldersState = { user: null, folders: [], activeFid: "" };
+
+  function renderMyFavFoldersBox(loadingText = "") {
+    const box = $("#myFavFoldersBox");
+    if (!box) return;
+    if (loadingText) {
+      box.style.display = "flex";
+      box.innerHTML = `<div class="my-fav-head">${esc(loadingText)}</div>`;
+      return;
+    }
+    if (!myFavFoldersState.folders.length) {
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    const uname = myFavFoldersState.user?.uname || "当前账号";
+    box.style.display = "flex";
+    box.innerHTML =
+      `<div class="my-fav-head">已登录：${esc(uname)} · 点击任意收藏夹即可拉取预览（支持私密收藏夹）</div>` +
+      myFavFoldersState.folders
+        .map(
+          (f) => `<button class="my-fav-item ${f.id === myFavFoldersState.activeFid ? "active" : ""}" data-fav-folder-id="${esc(f.id)}">
+            <span class="my-fav-name">${esc(f.title)}</span>
+            <span class="my-fav-meta">
+              ${f.isPrivate ? '<span class="my-fav-priv">私密</span>' : ""}
+              <span>${f.count} 个</span>
+            </span>
+          </button>`
+        )
+        .join("");
+  }
+
   function openImportModal(prefillUrl = "", autoParse = false) {
     const backdrop = $("#importModalBackdrop");
     const input = $("#importUrlInput");
     input.value = prefillUrl;
     importState = { collections: [], selectedIdx: 0, loading: false, error: "" };
+    myFavFoldersState = { user: null, folders: [], activeFid: "" };
+    renderMyFavFoldersBox("");
     const pl = activePlaylist();
     $("#importCurrentPlName").textContent = pl ? pl.name : "默认歌单";
     backdrop.classList.add("open");
     renderImportModal();
     if (autoParse && prefillUrl) parseImportUrl();
     else setTimeout(() => input.focus(), 30);
+  }
+
+  async function syncWatchLaterImport() {
+    myFavFoldersState = { user: null, folders: [], activeFid: "" };
+    renderMyFavFoldersBox("");
+    importState = { collections: [], selectedIdx: 0, loading: true, error: "" };
+    renderImportModal();
+    try {
+      const data = await callBgApi("BILIMUSIC_API_WATCH_LATER", {});
+      const list = Array.isArray(data?.collections) ? data.collections : [];
+      if (!list.length || !list[0].tracks?.length) {
+        importState = { collections: [], selectedIdx: 0, loading: false, error: "你的「稍后再看」列表为空" };
+      } else {
+        importState = { collections: list, selectedIdx: 0, loading: false, error: "" };
+      }
+    } catch (err) {
+      importState = {
+        collections: [],
+        selectedIdx: 0,
+        loading: false,
+        error: err?.message || "读取稍后再看失败，请确认已在 Chrome 登录 B 站",
+      };
+    }
+    renderImportModal();
+  }
+
+  async function loadMyFavFolders() {
+    renderMyFavFoldersBox("正在读取当前登录 B 站账号的收藏夹…");
+    try {
+      const data = await callBgApi("BILIMUSIC_API_MY_FAV_FOLDERS", {});
+      const folders = Array.isArray(data?.folders) ? data.folders : [];
+      if (!folders.length) {
+        renderMyFavFoldersBox("当前账号下没有找到收藏夹");
+        return;
+      }
+      myFavFoldersState = { user: data?.user || null, folders, activeFid: "" };
+      renderMyFavFoldersBox("");
+    } catch (err) {
+      myFavFoldersState = { user: null, folders: [], activeFid: "" };
+      renderMyFavFoldersBox("");
+      importState = {
+        collections: [],
+        selectedIdx: 0,
+        loading: false,
+        error: err?.message || "读取个人收藏夹失败，请先在 Chrome 登录 B 站",
+      };
+      renderImportModal();
+    }
+  }
+
+  async function selectMyFavFolder(fid) {
+    if (!fid) return;
+    myFavFoldersState.activeFid = String(fid);
+    renderMyFavFoldersBox("");
+    importState = { collections: [], selectedIdx: 0, loading: true, error: "" };
+    renderImportModal();
+    try {
+      const data = await callBgApi("BILIMUSIC_API_FAV_LIST", { fid });
+      const list = Array.isArray(data?.collections) ? data.collections : [];
+      if (!list.length || !list[0].tracks?.length) {
+        importState = { collections: [], selectedIdx: 0, loading: false, error: "该收藏夹内没有可导入的有效视频" };
+      } else {
+        importState = { collections: list, selectedIdx: 0, loading: false, error: "" };
+      }
+    } catch (err) {
+      importState = {
+        collections: [],
+        selectedIdx: 0,
+        loading: false,
+        error: err?.message || "拉取收藏夹内容失败",
+      };
+    }
+    renderImportModal();
   }
 
   function closeImportModal() {
@@ -1618,6 +1621,8 @@
     const tabsEl = $("#importTabs");
     const previewEl = $("#importPreview");
     const targetBox = $("#importTargetBox");
+    const newPlRow = $("#importNewPlRow");
+    const newPlInput = $("#importNewPlName");
     const confirmBtn = $("#importConfirm");
 
     if (importState.loading) {
@@ -1625,6 +1630,7 @@
       tabsEl.innerHTML = "";
       previewEl.style.display = "none";
       targetBox.style.display = "none";
+      if (newPlRow) newPlRow.style.display = "none";
       confirmBtn.disabled = true;
       confirmBtn.style.opacity = ".45";
       return;
@@ -1634,15 +1640,17 @@
       tabsEl.innerHTML = "";
       previewEl.style.display = "none";
       targetBox.style.display = "none";
+      if (newPlRow) newPlRow.style.display = "none";
       confirmBtn.disabled = true;
       confirmBtn.style.opacity = ".45";
       return;
     }
     if (!importState.collections.length) {
-      statusEl.textContent = "支持多P视频、UP主视频合集（含 sid/lists）、B站公开收藏夹（含 fid）";
+      statusEl.textContent = "支持多P视频、UP主视频合集、公开/私密收藏夹、稍后再看";
       tabsEl.innerHTML = "";
       previewEl.style.display = "none";
       targetBox.style.display = "none";
+      if (newPlRow) newPlRow.style.display = "none";
       confirmBtn.disabled = true;
       confirmBtn.style.opacity = ".45";
       return;
@@ -1677,6 +1685,13 @@
         : "");
 
     targetBox.style.display = "flex";
+    const mode = document.querySelector('input[name="importMode"]:checked')?.value || "new";
+    if (newPlInput) {
+      newPlInput.value = String(col.name || "").trim().slice(0, 40);
+    }
+    if (newPlRow) {
+      newPlRow.style.display = mode === "new" ? "flex" : "none";
+    }
     confirmBtn.disabled = false;
     confirmBtn.style.opacity = "1";
     confirmBtn.textContent = `确认导入 (${col.tracks.length}首)`;
@@ -1687,7 +1702,18 @@
     if (!col || !col.tracks?.length) return;
     const mode = document.querySelector('input[name="importMode"]:checked')?.value || "new";
     let targetPl = activePlaylist();
-    if (mode === "new") targetPl = S.createPlaylist(store, col.name || "导入的合集") || targetPl;
+    let reusedExisting = false;
+    if (mode === "new") {
+      const customName = $("#importNewPlName")?.value.trim();
+      const desiredName = String(customName || col.name || "导入的合集").trim().slice(0, 40);
+      const existingPl = store.playlists.find((p) => p.name === desiredName);
+      if (existingPl) {
+        targetPl = existingPl;
+        reusedExisting = true;
+      } else {
+        targetPl = S.createPlaylist(store, desiredName) || targetPl;
+      }
+    }
     if (!targetPl) return;
     const { addedCount, skippedCount } = S.addTracksBatchToPlaylist(store, targetPl.id, col.tracks);
     store.memory.activeTab = "playlist";
@@ -1695,10 +1721,11 @@
     scheduleSave(true);
     closeImportModal();
     renderAll();
+    const actionLabel = reusedExisting ? "同步" : "导入";
     toast(
       skippedCount > 0
-        ? `已导入 ${addedCount} 首到「${targetPl.name}」（跳过 ${skippedCount} 首重复）`
-        : `已导入 ${addedCount} 首到「${targetPl.name}」`
+        ? `已${actionLabel} ${addedCount} 首到「${targetPl.name}」（跳过 ${skippedCount} 首重复）`
+        : `已${actionLabel} ${addedCount} 首到「${targetPl.name}」`
     );
   }
 
@@ -1715,7 +1742,10 @@
       inputEl.style.display = "none";
       selectEl.style.display = "block";
       selectEl.innerHTML = config.options
-        .map((opt) => `<option value="${esc(opt.value)}">${esc(opt.label)}</option>`)
+        .map(
+          (opt) =>
+            `<option value="${esc(opt.value)}" ${opt.value === config.value ? "selected" : ""}>${esc(opt.label)}</option>`
+        )
         .join("");
     } else {
       selectEl.style.display = "none";
@@ -1774,6 +1804,20 @@
         toast(`已加入歌单「${pl.name}」`);
       } else {
         toast(`歌曲已在「${pl.name}」中`);
+      }
+    } else if (modalState.type === "add_search_to_pl") {
+      const { added, playlist } = S.addTrackToPlaylist(store, val, modalState.item);
+      if (playlist) {
+        const sel = $("#targetPlaylist");
+        if (sel) sel.value = playlist.id;
+        if (added) {
+          scheduleSave(true);
+          renderSidebar();
+          renderQueue();
+          toast(`已加入歌单「${playlist.name}」`);
+        } else {
+          toast(`歌曲已在「${playlist.name}」中`);
+        }
       }
     }
     closeModal();
@@ -1970,7 +2014,7 @@
     const lrcCand = e.target.closest("[data-lrc-cand]");
     if (lrcCand) return selectLrcCandidate(lrcCand.dataset.lrcCand);
 
-    if (id === "themeToggleBtn" || id === "drawerThemeBtn") {
+    if (id === "themeToggleBtn" || id === "drawerThemeBtn" || id === "immThemeToggleBtn") {
       const next = store.memory.theme === "dark" ? "light" : "dark";
       applyTheme(next);
       scheduleSave(true);
@@ -2034,6 +2078,10 @@
     }
 
     if (id === "parseImportBtn") return parseImportUrl();
+    if (id === "syncWatchLaterBtn") return syncWatchLaterImport();
+    if (id === "loadMyFavsBtn") return loadMyFavFolders();
+    const favFolderBtn = e.target.closest("[data-fav-folder-id]");
+    if (favFolderBtn) return selectMyFavFolder(favFolderBtn.dataset.favFolderId);
     if (id === "importConfirm") return confirmCollectionImport();
     if (id === "topImportBtn") return openImportModal("", false);
     if (id === "heroImportBtn") {
@@ -2058,13 +2106,31 @@
           type: "add_to_pl",
           mode: "select",
           trackId: t.id,
-          title: "添加到歌单",
-          options: store.playlists.map((p) => ({ value: p.id, label: `${p.name} (${p.trackIds.length})` })),
+          value: store.memory.activePlaylistId,
+          title: `将「${S.getDisplayTitle(t).slice(0, 20)}」加入歌单`,
+          options: store.playlists.map((p) => ({
+            value: p.id,
+            label: `${p.name} (${p.trackIds.length}首)${p.trackIds.includes(t.id) ? " · 已在歌单" : ""}`,
+          })),
         });
       }
       return;
     }
-    if (id === "barDrawerToggle") return setDrawer(!drawerOpen);
+    if (id === "barDrawerToggle" || id === "immPlaylistName") {
+      if (!drawerOpen) {
+        activeDrawerTab = "queue";
+        renderDrawerTabs();
+        renderQueue();
+        return setDrawer(true);
+      }
+      if (id === "immPlaylistName" && activeDrawerTab !== "queue") {
+        activeDrawerTab = "queue";
+        renderDrawerTabs();
+        renderQueue();
+        return;
+      }
+      return setDrawer(false);
+    }
     if (id === "play") return togglePlay();
     if (id === "prev") return jumpTrack(-1);
     if (id === "next") return jumpTrack(1);
@@ -2094,6 +2160,17 @@
       store.memory.volume = audio.volume;
       scheduleSave();
       updatePlayerBar();
+      return;
+    }
+    if (id === "toggleWindowMode") {
+      store.memory.windowMode = store.memory.windowMode === "tab" ? "popup" : "tab";
+      scheduleSave(true);
+      renderMemoryBox();
+      toast(
+        store.memory.windowMode === "popup"
+          ? "已开启独立窗口模式（下次打开生效）"
+          : "已切换为普通标签页模式（下次打开生效）"
+      );
       return;
     }
     if (id === "toggleAutoNext") {
@@ -2272,18 +2349,20 @@
     if (searchAdd) {
       const item = searchState.items[Number(searchAdd.dataset.searchAdd)];
       if (item) {
-        const targetPlId = $("#targetPlaylist").value || store.memory.activePlaylistId;
-        const { added, playlist } = S.addTrackToPlaylist(store, targetPlId, item);
-        if (playlist) {
-          if (added) {
-            scheduleSave(true);
-            renderSidebar();
-            renderQueue();
-            toast(`已加入歌单「${playlist.name}」`);
-          } else {
-            toast(`已在歌单「${playlist.name}」中`);
-          }
-        }
+        const parsed = S.parseBiliUrl(item.url);
+        const defaultPlId = $("#targetPlaylist")?.value || store.memory.activePlaylistId;
+        const shortTitle = String(item.title || "该曲目").slice(0, 22);
+        openModal({
+          type: "add_search_to_pl",
+          mode: "select",
+          item,
+          value: defaultPlId,
+          title: `选择歌单 · ${shortTitle}`,
+          options: store.playlists.map((p) => ({
+            value: p.id,
+            label: `${p.name} (${p.trackIds.length}首)${p.trackIds.includes(parsed.id) ? " · 已在歌单" : ""}`,
+          })),
+        });
       }
       return;
     }
@@ -2370,12 +2449,18 @@
 
     const addOtherBtn = e.target.closest("[data-add-other]");
     if (addOtherBtn) {
+      const tid = addOtherBtn.dataset.addOther;
+      const t = store.tracks[tid];
       openModal({
         type: "add_to_pl",
         mode: "select",
-        trackId: addOtherBtn.dataset.addOther,
-        title: "添加到其他歌单",
-        options: store.playlists.map((p) => ({ value: p.id, label: `${p.name} (${p.trackIds.length})` })),
+        trackId: tid,
+        value: store.memory.activePlaylistId,
+        title: t ? `将「${S.getDisplayTitle(t).slice(0, 20)}」加入歌单` : "添加到其他歌单",
+        options: store.playlists.map((p) => ({
+          value: p.id,
+          label: `${p.name} (${p.trackIds.length}首)${p.trackIds.includes(tid) ? " · 已在歌单" : ""}`,
+        })),
       });
       return;
     }
@@ -2481,6 +2566,21 @@
     if (e.key === "Escape") closeImportModal();
   };
 
+  $("#importNewPlName")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") confirmCollectionImport();
+    if (e.key === "Escape") closeImportModal();
+  });
+
+  document.querySelectorAll('input[name="importMode"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      const row = $("#importNewPlRow");
+      if (!row) return;
+      const isNew = radio.value === "new" && radio.checked;
+      row.style.display = isNew && importState.collections.length ? "flex" : "none";
+      if (isNew) $("#importNewPlName")?.focus();
+    });
+  });
+
   $("#lrcQueryTrack").onkeydown = (e) => {
     if (e.key === "Enter") runLrcSearch();
     if (e.key === "Escape") closeLrcSearchModal();
@@ -2517,8 +2617,11 @@
   // 键盘快捷键
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (drawerOpen) {
+        setDrawer(false);
+        return;
+      }
       if (immersionOpen && !document.fullscreenElement) setImmersion(false);
-      if (drawerOpen) setDrawer(false);
       return;
     }
     const tag = e.target?.tagName;

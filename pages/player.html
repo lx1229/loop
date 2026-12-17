@@ -174,8 +174,8 @@
               <span>#</span>
               <span>标题</span>
               <span>UP 主</span>
-              <span>操作</span>
               <span class="col-dur">时长</span>
+              <span class="col-acts">操作</span>
             </div>
             <div id="list" class="track-list"></div>
           </div>
@@ -226,6 +226,10 @@
             <button class="btn xs ghost" id="drawerThemeBtn">切换主题</button>
           </div>
           <div class="setting-row">
+            <span>独立窗口模式（无地址栏）</span>
+            <button class="switch on" id="toggleWindowMode" role="switch" aria-checked="true"><i></i></button>
+          </div>
+          <div class="setting-row">
             <span>播完自动切歌</span>
             <button class="switch on" id="toggleAutoNext" role="switch" aria-checked="true"><i></i></button>
           </div>
@@ -246,21 +250,8 @@
       </div>
     </aside>
 
-    <!-- 全屏沉浸模式（黑金/暗红奢华 Hi-Fi 影院风 + 粒子声波 + 金属唱臂黑胶 + 同步歌词） -->
+    <!-- 全屏沉浸模式（纯净双主题黑胶 + 同步歌词） -->
     <section class="immersion-view" id="immersionView" aria-hidden="true">
-      <div class="immersion-bg" id="immersionBg"></div>
-      <div class="immersion-glow">
-        <span class="glow-orb orb-1"></span>
-        <span class="glow-orb orb-2"></span>
-        <span class="glow-orb orb-3"></span>
-      </div>
-      <div class="immersion-halftone-mask">
-        <div class="immersion-halftone"></div>
-        <div class="immersion-halftone-accent"></div>
-      </div>
-      <canvas class="immersion-canvas" id="immersionCanvas"></canvas>
-      <div class="immersion-scrim"></div>
-
       <header class="immersion-top">
         <button class="imm-icon-btn" id="closeImmersionBtn" title="收起沉浸模式 (Esc)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
@@ -268,9 +259,10 @@
         <div class="imm-top-meta">
           <span class="imm-pill" id="immQualityPill">192k AAC</span>
           <span class="imm-top-sep">·</span>
-          <span class="imm-top-pl" id="immPlaylistName">私人致享</span>
+          <button class="imm-top-pl" id="immPlaylistName" title="点击展开当前播放列表">私人致享</button>
         </div>
         <div class="imm-top-right">
+          <button class="imm-icon-btn" id="immThemeToggleBtn" title="切换白天 / 黑夜模式"></button>
           <button class="imm-text-btn" id="immStyleBtn" title="歌词设置（同步微调、倍速、字号、字体、颜色）">
             <span style="font-weight:700;font-size:12px">Aa</span>
             歌词设置
@@ -341,11 +333,6 @@
       <div class="immersion-body">
         <div class="immersion-stage">
           <div class="turntable" id="turntable">
-            <div class="pulse-rings">
-              <span></span>
-              <span></span>
-              <span></span>
-            </div>
             <div class="tonearm" id="tonearm">
               <div class="tonearm-pivot"><span class="pivot-cap"></span></div>
               <div class="tonearm-rod"></div>
@@ -503,20 +490,29 @@
       </div>
     </div>
 
-    <!-- 合集/收藏夹导入弹窗 -->
+    <!-- 合集/收藏夹/账号同步导入弹窗 -->
     <div class="modal-backdrop" id="importModalBackdrop">
       <div class="modal import-modal">
-        <h4>一键导入 B 站合集 / 分P / 收藏夹</h4>
+        <h4>导入 B 站合集 / 稍后再看 / 个人收藏夹</h4>
+        <div class="import-account-bar">
+          <button class="btn sm ghost" id="syncWatchLaterBtn" title="读取当前登录 B 站账号的稍后再看列表">⏱ 同步「稍后再看」</button>
+          <button class="btn sm ghost" id="loadMyFavsBtn" title="读取当前登录 B 站账号的全部收藏夹（含私密）">⭐ 我的收藏夹（含私密）</button>
+        </div>
+        <div class="my-fav-folders" id="myFavFoldersBox" style="display:none"></div>
         <div class="import-row">
-          <input id="importUrlInput" type="text" placeholder="粘贴视频链接、BV号、合集或收藏夹链接…">
+          <input id="importUrlInput" type="text" placeholder="或粘贴视频链接、BV号、合集、收藏夹链接…">
           <button class="btn sm primary" id="parseImportBtn">解析</button>
         </div>
-        <div id="importStatus" class="muted" style="margin-bottom:10px">支持多P视频、UP主视频合集、B站公开收藏夹</div>
+        <div id="importStatus" class="muted" style="margin-bottom:10px">支持多P视频、UP主视频合集、公开/私密收藏夹、稍后再看</div>
         <div class="import-tabs" id="importTabs"></div>
         <div class="import-preview" id="importPreview" style="display:none"></div>
         <div class="import-target" id="importTargetBox" style="display:none">
-          <label><input type="radio" name="importMode" value="new" checked> 新建同名歌单</label>
+          <label><input type="radio" name="importMode" value="new" checked> 新建 / 同步同名歌单</label>
           <label><input type="radio" name="importMode" value="current"> 加入当前歌单 (<span id="importCurrentPlName"></span>)</label>
+        </div>
+        <div class="import-new-pl-row" id="importNewPlRow" style="display:none">
+          <label for="importNewPlName">歌单名称</label>
+          <input id="importNewPlName" type="text" maxlength="40" placeholder="自定义新歌单名称（留空则使用默认合集名）">
         </div>
         <div class="modal-btns">
           <button class="btn sm ghost" id="importCancel">取消</button>
