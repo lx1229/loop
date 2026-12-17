@@ -669,7 +669,7 @@
       navigator.mediaSession.metadata = new MediaMetadata({
         title: S.getDisplayTitle(track),
         artist: track.author || "Bilibili",
-        album: pl ? pl.name : "BiliMusic",
+        album: pl ? pl.name : "LOOP",
         artwork: track.cover ? [{ src: track.cover, sizes: "512x512", type: "image/jpeg" }] : [],
       });
       navigator.mediaSession.setActionHandler("play", () => togglePlay(true));
@@ -1808,6 +1808,8 @@
       const urls = Array.isArray(info?.urls) ? info.urls : [];
       if (!urls.length) throw new Error("未获取到可下载的音频流");
 
+      const mimeType = info?.mimeType || "audio/mp4";
+      const ext = info?.ext || "m4a";
       let blob = null;
       let lastErr = null;
       for (const u of urls) {
@@ -1815,7 +1817,7 @@
           const res = await fetch(u);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const buf = await res.arrayBuffer();
-          blob = new Blob([buf], { type: "audio/mp4" });
+          blob = new Blob([buf], { type: mimeType });
           break;
         } catch (err) {
           lastErr = err;
@@ -1824,7 +1826,7 @@
       if (!blob) throw lastErr || new Error("下载音频流失败");
 
       const authorPart = track.author && track.author !== "Bilibili 创作者" ? ` - ${track.author}` : "";
-      const filename = `${sanitizeFilename(title + authorPart)}.m4a`;
+      const filename = `${sanitizeFilename(title + authorPart)}.${ext}`;
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objUrl;

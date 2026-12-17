@@ -344,6 +344,7 @@ html[data-theme="light"] .brand-wordmark {
   color: var(--text-primary);
 }
 .theme-btn:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.github-btn { text-decoration: none; }
 
 /* ==================== 按钮系统 ==================== */
 .btn {

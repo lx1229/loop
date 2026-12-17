@@ -46,12 +46,14 @@
     const trackCount = Object.keys(store.tracks || {}).length;
     statsEl.textContent = `本地已保存 ${store.playlists.length} 个歌单 · ${trackCount} 首曲目`;
 
-    plSelect.innerHTML = store.playlists
-      .map(
-        (p) =>
-          `<option value="${p.id}" ${p.id === store.memory.activePlaylistId ? "selected" : ""}>加入歌单：${p.name} (${p.trackIds.length})</option>`
-      )
-      .join("");
+    plSelect.innerHTML = "";
+    for (const p of store.playlists) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.selected = p.id === store.memory.activePlaylistId;
+      opt.textContent = `加入歌单：${p.name} (${p.trackIds.length})`;
+      plSelect.appendChild(opt);
+    }
 
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab?.id && tab.url && /^https:\/\/(www\.|m\.)?bilibili\.com\/video\//i.test(tab.url)) {
