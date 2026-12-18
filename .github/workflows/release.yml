@@ -1,0 +1,84 @@
+name: Release Extension Package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Package clean Chrome/Edge extension zip
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+
+          rm -rf build dist
+          mkdir -p build/loop/assets dist
+
+          # 仅打包扩展运行必需文件（排除 .git、设计稿、README 截图等大文件）
+          cp manifest.json LICENSE DISCLAIMER.md build/loop/
+          cp -r pages rules src build/loop/
+          cp -r assets/icons assets/images build/loop/assets/
+
+          # 若 tag 为标准数字版本号（如 1.1.0），自动同步 manifest.json 的 version 字段
+          if [[ "${VERSION}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+            node -e '
+              const fs = require("fs");
+              const p = "build/loop/manifest.json";
+              const m = JSON.parse(fs.readFileSync(p, "utf8"));
+              m.version = process.argv[1];
+              fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+            ' "${VERSION}"
+          fi
+
+          # 校验 JSON 与 JS 语法
+          node -e '
+            const fs = require("fs");
+            JSON.parse(fs.readFileSync("build/loop/manifest.json", "utf8"));
+            JSON.parse(fs.readFileSync("build/loop/rules/referer-rules.json", "utf8"));
+          '
+          for f in $(find build/loop/src -name "*.js"); do
+            node --check "$f"
+          done
+
+          (cd build && zip -r "../dist/loop-${TAG}.zip" loop)
+          (cd dist && sha256sum "loop-${TAG}.zip" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: LOOP ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/loop-${{ steps.meta.outputs.tag }}.zip
+            dist/SHA256SUMS.txt

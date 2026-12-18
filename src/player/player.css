@@ -1168,6 +1168,15 @@ html[data-theme="light"] .hires-badge-xs {
 .setting-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
 .settings-backup-card { margin-top: 12px; gap: 10px; }
 .settings-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  margin-left: auto;
+  flex: none;
+}
 
 /* ==================== 音效增强抽屉 ==================== */
 .fx-master-card { padding: 11px 14px; }

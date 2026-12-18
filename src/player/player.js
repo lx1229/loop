@@ -2798,6 +2798,12 @@
     }
     if (id === "exportBtn") return exportBackup();
     if (id === "importBtn") return $("#importFile").click();
+    if (id === "checkUpdateBtn") return runUpdateCheck({ force: true, silent: false });
+    if (id === "downloadUpdateBtn") {
+      const targetUrl = updateState.downloadUrl || updateState.releaseUrl || "https://github.com/lx1229/loop/releases";
+      window.open(targetUrl, "_blank", "noopener");
+      return;
+    }
     if (id === "retrySearchBtn") return runBiliSearch(searchState.keyword, searchState.page, true);
     if (id === "toggleSearchZone") {
       searchState.tids = searchState.tids === 3 ? 0 : 3;
@@ -3305,12 +3311,73 @@
     }
   }
 
+  let updateState = {
+    checking: false,
+    currentVersion: chrome.runtime.getManifest?.()?.version || "1.0.0",
+    latestVersion: "",
+    hasUpdate: false,
+    releaseUrl: "https://github.com/lx1229/loop/releases",
+    downloadUrl: "https://github.com/lx1229/loop/releases",
+  };
+
+  function renderUpdateBox(statusMsg = "") {
+    const verEl = $("#appVersionText");
+    if (verEl) verEl.textContent = `v${updateState.currentVersion}`;
+    const dotEl = $("#settingsUpdateDot");
+    if (dotEl) dotEl.style.display = updateState.hasUpdate ? "inline-block" : "none";
+    const statusEl = $("#updateStatusText");
+    if (statusEl && statusMsg) statusEl.textContent = statusMsg;
+    const dlBtn = $("#downloadUpdateBtn");
+    if (dlBtn) {
+      dlBtn.style.display = updateState.hasUpdate ? "inline-flex" : "none";
+      if (updateState.hasUpdate && updateState.latestVersion) {
+        dlBtn.textContent = `下载 v${updateState.latestVersion}`;
+      }
+    }
+    const chkBtn = $("#checkUpdateBtn");
+    if (chkBtn) {
+      chkBtn.disabled = updateState.checking;
+      chkBtn.textContent = updateState.checking ? "检查中…" : "检查更新";
+    }
+  }
+
+  async function runUpdateCheck({ force = false, silent = false } = {}) {
+    if (updateState.checking) return;
+    updateState.checking = true;
+    renderUpdateBox(silent ? "" : "正在检查 GitHub 最新版本…");
+    try {
+      const data = await callBgApi("BILIMUSIC_API_CHECK_UPDATE", { force });
+      updateState = {
+        ...updateState,
+        checking: false,
+        currentVersion: data?.currentVersion || updateState.currentVersion,
+        latestVersion: data?.latestVersion || updateState.currentVersion,
+        hasUpdate: Boolean(data?.hasUpdate),
+        releaseUrl: data?.releaseUrl || updateState.releaseUrl,
+        downloadUrl: data?.downloadUrl || updateState.downloadUrl,
+      };
+      if (updateState.hasUpdate) {
+        renderUpdateBox(`发现新版本 v${updateState.latestVersion}（点击下载精简安装包）`);
+        if (!silent) toast(`发现新版本 v${updateState.latestVersion}`);
+      } else {
+        renderUpdateBox(`当前已是最新版本 (v${updateState.currentVersion})`);
+        if (!silent) toast(`当前已是最新版本 (v${updateState.currentVersion})`);
+      }
+    } catch (err) {
+      updateState.checking = false;
+      renderUpdateBox(silent ? "" : `检查失败：${err?.message || "请检查网络连接"}`);
+      if (!silent) toast("检查更新失败，请稍后重试");
+    }
+  }
+
   // ==================== 启动初始化 ====================
   (async () => {
     store = await S.loadStore();
     if (store.memory.activeTab === "current") store.memory.activeTab = "playlist";
     audio.volume = Number.isFinite(store.memory.volume) ? store.memory.volume : 0.7;
     renderAll();
+    renderUpdateBox();
+    runUpdateCheck({ force: false, silent: true });
 
     const lastId = store.memory.lastTrackId;
     if (lastId && store.tracks[lastId]) {

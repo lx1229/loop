@@ -52,18 +52,27 @@
 
 本项目为**原生 Chrome / Edge Manifest V3 浏览器扩展**，纯原生 JavaScript / CSS / HTML 编写，**无需安装油猴（Tampermonkey），也无需安装 Node 依赖或执行构建步骤**，直接加载即可使用（支持 Chrome、Edge、Arc、Brave、Vivaldi 等 Chromium 内核桌面浏览器）：
 
-1. 获取项目代码到本地（二选一）：
-   - **Git 克隆**：
+1. 获取扩展文件到本地（推荐方式一）：
+   - **下载精简安装包（推荐）**：打开 [GitHub Releases](https://github.com/lx1229/loop/releases) 下载最新 `loop-v*.zip`（已自动剔除截图、设计稿等非运行文件，仅几十 KB），解压得到 `loop` 文件夹。
+   - **Git 克隆（开发者）**：
      ```bash
      git clone https://github.com/lx1229/loop.git
      ```
-   - **直接下载 ZIP**：打开 [GitHub 仓库](https://github.com/lx1229/loop) → 点击右上角 **`Code`** → **`Download ZIP`**，下载后解压到本地文件夹。
+   - **源码 ZIP**：打开 [GitHub 仓库](https://github.com/lx1229/loop) → 点击右上角 **`Code`** → **`Download ZIP`** 并解压。
 2. 打开 Chrome（`chrome://extensions`）或 Edge（`edge://extensions`）。
 3. 打开页面右上角的 **「开发者模式」**。
 4. 点击 **「加载已解压的扩展程序」**，选择包含 `manifest.json` 的 `loop` 文件夹。
-5. 建议在浏览器中保持 [bilibili.com](https://www.bilibili.com) 登录状态，以便使用「稍后再看」、私密收藏夹同步，以及获取更稳定的搜索与高码率音频流。
+5. 建议在浏览器中保持 [bilibili.com](https://www.bilibili.com) 登录状态，以便使用「稍后再看」、私密收藏夹同步，以及获取更稳定的搜索与高码率音频流（大会员可直连 Hi-Res 无损 FLAC）。
 
-> 更新代码后，只需在 `chrome://extensions` 页面点击 **LOOP** 卡片上的 **刷新（重新加载）** 按钮即可生效。
+> 播放器右侧 **「设置」抽屉 →「版本与更新」** 内置了自动版本检查；发现新版本时左侧「设置」会出现亮绿圆点提示，点击即可一键下载最新精简安装包，覆盖解压目录后在 `chrome://extensions` 点击 **刷新** 即可完成升级。
+
+### 维护者发布新版本（GitHub Actions 自动打包）
+仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，推送版本号标签即可自动校验语法、同步 `manifest.json` 版本号、打包精简 `loop-v*.zip` 与 `SHA256SUMS.txt` 并创建 GitHub Release：
+
+```bash
+git tag v1.1.0
+git push origin v1.1.0
+```
 
 ---
 

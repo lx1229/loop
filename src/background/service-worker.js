@@ -1448,6 +1448,79 @@
     throw new Error("未知歌词来源");
   }
 
+  let updateCheckCache = { data: null, ts: 0 };
+  const UPDATE_CACHE_TTL = 30 * 60 * 1000;
+  const GITHUB_RELEASES_API = "https://api.github.com/repos/lx1229/loop/releases/latest";
+  const GITHUB_RELEASES_PAGE = "https://github.com/lx1229/loop/releases";
+
+  function compareSemver(a, b) {
+    const parse = (v) =>
+      String(v || "")
+        .trim()
+        .replace(/^v/i, "")
+        .split(".")
+        .map((n) => Number.parseInt(n, 10) || 0);
+    const pa = parse(a);
+    const pb = parse(b);
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i++) {
+      const diff = (pa[i] || 0) - (pb[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+
+  async function checkLatestRelease({ force = false } = {}) {
+    const currentVersion = chrome.runtime.getManifest?.()?.version || "1.0.0";
+    if (!force && updateCheckCache.data && Date.now() - updateCheckCache.ts < UPDATE_CACHE_TTL) {
+      return updateCheckCache.data;
+    }
+
+    const res = await fetch(GITHUB_RELEASES_API, {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+
+    if (res.status === 404) {
+      const data = {
+        currentVersion,
+        latestVersion: currentVersion,
+        hasRelease: false,
+        hasUpdate: false,
+        releaseUrl: GITHUB_RELEASES_PAGE,
+        downloadUrl: GITHUB_RELEASES_PAGE,
+        publishedAt: "",
+      };
+      updateCheckCache = { data, ts: Date.now() };
+      return data;
+    }
+
+    if (!res.ok) {
+      throw new Error(`检查更新失败 (HTTP ${res.status})`);
+    }
+
+    const json = await res.json();
+    const rawTag = String(json?.tag_name || "").trim();
+    const latestVersion = rawTag.replace(/^v/i, "") || currentVersion;
+    const assets = Array.isArray(json?.assets) ? json.assets : [];
+    const zipAsset = assets.find((a) => /\.zip$/i.test(String(a?.name || "")));
+    const releaseUrl = json?.html_url || GITHUB_RELEASES_PAGE;
+    const downloadUrl = zipAsset?.browser_download_url || releaseUrl;
+    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+
+    const data = {
+      currentVersion,
+      latestVersion,
+      tagName: rawTag || `v${latestVersion}`,
+      hasRelease: true,
+      hasUpdate,
+      releaseUrl,
+      downloadUrl,
+      publishedAt: String(json?.published_at || ""),
+    };
+    updateCheckCache = { data, ts: Date.now() };
+    return data;
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type === "BILIMUSIC_API_LYRIC_SEARCH") {
       searchLyricsMultiSource(msg.payload || {})
@@ -1516,6 +1589,13 @@
       fetchFavList(msg.payload?.fid)
         .then((data) => reply({ ok: true, data }))
         .catch((err) => reply({ ok: false, error: err?.message || "拉取收藏夹内容失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_CHECK_UPDATE") {
+      checkLatestRelease(msg.payload || {})
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "检查更新失败" }));
       return true;
     }
   });
