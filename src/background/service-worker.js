@@ -720,9 +720,9 @@
   };
 
   /**
-   * 解析指定 BV + 分P 的 DASH 纯音频流直链（含备用节点列表）
+   * 解析指定 BV + 分P 的 DASH 纯音频流直链（优先支持 Hi-Res 无损 FLAC，并返回全部可选音质档位）
    */
-  async function resolveAudioStream({ bvid, p = 1, url = "" }) {
+  async function resolveAudioStream({ bvid, p = 1, url = "", preferQuality = "auto" }) {
     let targetBvid = String(bvid || "").trim();
     let targetP = Number.parseInt(p, 10) || 1;
 
@@ -756,10 +756,10 @@
     const playParams = {
       bvid: targetBvid,
       cid,
-      qn: 80,
-      fnval: 16,
+      qn: 120,
+      fnval: 4048,
       fnver: 0,
-      fourk: 0,
+      fourk: 1,
     };
 
     let playData = null;
@@ -773,40 +773,109 @@
       playData = await biliFetch(`https://api.bilibili.com/x/player/playurl?${qs}`);
     }
 
+    const collectStreamUrls = (stream) => {
+      const list = [];
+      const seen = new Set();
+      const push = (u) => {
+        if (u && typeof u === "string") {
+          const clean = u.startsWith("http://") ? u.replace("http://", "https://") : u;
+          if (!seen.has(clean)) {
+            seen.add(clean);
+            list.push(clean);
+          }
+        }
+      };
+      push(stream?.baseUrl || stream?.base_url);
+      const backups = stream?.backupUrl || stream?.backup_url || [];
+      if (Array.isArray(backups)) backups.forEach(push);
+      return list;
+    };
+
+    const qualities = [];
+    const seenQIds = new Set();
+    const pushQuality = (stream, forcedId = null, forcedLabel = "") => {
+      if (!stream) return;
+      const streamUrls = collectStreamUrls(stream);
+      if (!streamUrls.length) return;
+      const qid = Number(forcedId || stream.id) || 0;
+      if (qid && seenQIds.has(qid)) return;
+      if (qid) seenQIds.add(qid);
+
+      const bw = Number(stream.bandwidth) || 0;
+      const mt = stream.mimeType || stream.mime_type || (qid === 30251 ? "audio/flac" : "audio/mp4");
+      let qExt = "m4a";
+      if (qid === 30251 || mt.includes("flac")) qExt = "flac";
+      else if (mt.includes("webm")) qExt = "webm";
+      else if (mt.includes("mpeg")) qExt = "mp3";
+
+      const qLabel =
+        forcedLabel ||
+        AUDIO_QUALITY_MAP[qid] ||
+        (bw > 0 ? `${Math.round(bw / 1000)}k AAC` : "DASH 音频");
+
+      qualities.push({
+        id: qid,
+        label: qLabel,
+        bandwidth: bw,
+        mimeType: mt,
+        ext: qExt,
+        urls: streamUrls,
+      });
+    };
+
+    // 1. 优先收集 Hi-Res 无损 FLAC 音轨（30251）
+    if (playData?.dash?.flac?.audio) {
+      pushQuality(playData.dash.flac.audio, 30251, "Hi-Res 无损");
+    }
+
+    // 2. 收集常规 DASH 音轨并按码率从高到低排序（192k > 132k > 64k）
+    const dashAudios = Array.isArray(playData?.dash?.audio) ? [...playData.dash.audio] : [];
+    dashAudios.sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
+    for (const stream of dashAudios) {
+      pushQuality(stream);
+    }
+
     const urls = [];
-    const seen = new Set();
-    const pushUrl = (u) => {
-      if (u && typeof u === "string" && !seen.has(u)) {
-        seen.add(u);
-        urls.push(u.startsWith("http://") ? u.replace("http://", "https://") : u);
+    const seenAll = new Set();
+    const appendUrls = (list) => {
+      for (const u of list || []) {
+        if (!seenAll.has(u)) {
+          seenAll.add(u);
+          urls.push(u);
+        }
       }
     };
 
+    let qualityId = 0;
     let qualityLabel = "标准音质";
     let bandwidth = 0;
     let mimeType = "audio/mp4";
     let ext = "m4a";
 
-    const dashAudios = Array.isArray(playData?.dash?.audio) ? [...playData.dash.audio] : [];
-    if (dashAudios.length > 0) {
-      dashAudios.sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
-      const best = dashAudios[0];
-      bandwidth = Number(best.bandwidth) || 0;
-      mimeType = best.mimeType || best.mime_type || "audio/mp4";
-      if (mimeType.includes("flac")) ext = "flac";
-      else if (mimeType.includes("webm")) ext = "webm";
-      else if (mimeType.includes("mpeg")) ext = "mp3";
-      else ext = "m4a";
-      qualityLabel =
-        AUDIO_QUALITY_MAP[best.id] ||
-        (bandwidth > 0 ? `${Math.round(bandwidth / 1000)}k AAC` : "DASH 音频");
-
-      for (const stream of dashAudios) {
-        pushUrl(stream.baseUrl || stream.base_url);
-        const backups = stream.backupUrl || stream.backup_url || [];
-        if (Array.isArray(backups)) {
-          backups.forEach(pushUrl);
+    if (qualities.length > 0) {
+      let chosen = qualities[0];
+      if (preferQuality && preferQuality !== "auto") {
+        const wantedId = Number(preferQuality);
+        const exact = qualities.find((q) => q.id === wantedId);
+        if (exact) {
+          chosen = exact;
+        } else if (wantedId > 0) {
+          // 若指定档位不存在，选不高于偏好档位的最高档（若无则取最低档）
+          const lower = qualities.find((q) => q.id > 0 && q.id <= wantedId);
+          if (lower) chosen = lower;
         }
+      }
+
+      qualityId = chosen.id;
+      qualityLabel = chosen.label;
+      bandwidth = chosen.bandwidth;
+      mimeType = chosen.mimeType;
+      ext = chosen.ext;
+
+      // 首选档位排在最前，其余音轨作为备用兜底（防止偶发 FLAC 解码或节点失败）
+      appendUrls(chosen.urls);
+      for (const q of qualities) {
+        if (q !== chosen) appendUrls(q.urls);
       }
     } else if (Array.isArray(playData?.durl) && playData.durl.length > 0) {
       qualityLabel = "兼容流";
@@ -819,8 +888,14 @@
         ext = "mp4";
       }
       for (const d of playData.durl) {
-        pushUrl(d.url);
-        if (Array.isArray(d.backup_url)) d.backup_url.forEach(pushUrl);
+        const list = [];
+        if (d.url) list.push(d.url.startsWith("http://") ? d.url.replace("http://", "https://") : d.url);
+        if (Array.isArray(d.backup_url)) {
+          d.backup_url.forEach((u) => {
+            if (u) list.push(u.startsWith("http://") ? u.replace("http://", "https://") : u);
+          });
+        }
+        appendUrls(list);
       }
     }
 
@@ -834,12 +909,21 @@
       Number(viewData?.duration) ||
       0;
 
+    const hiResPlayable = Boolean(
+      playData?.dash?.flac?.audio || qualities.some((q) => q.id === 30251)
+    );
+    const hasHiRes = Boolean(hiResPlayable || playData?.dash?.flac?.display);
+
     return {
       bvid: targetBvid,
       p: targetP,
       cid,
       urls,
+      qualities,
+      qualityId,
       qualityLabel,
+      hasHiRes,
+      hiResPlayable,
       bandwidth,
       mimeType,
       ext,
@@ -1102,6 +1186,7 @@
         lastPlayedAt: existing?.lastPlayedAt || 0,
         lyrics: existing?.lyrics || "",
         lyricOffset: Number.isFinite(existing?.lyricOffset) ? existing.lyricOffset : 0,
+        isHiRes: Boolean(existing?.isHiRes),
       };
 
       const desiredPlId = targetPlaylistId || store.memory?.activePlaylistId;

@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="../src/player/player.css">
 </head>
 <body>
-  <audio id="audioEngine" preload="auto"></audio>
+  <audio id="audioEngine" preload="auto" crossorigin="anonymous"></audio>
 
   <div class="app" id="appRoot">
     <!-- 主体两栏（参考 LOOP 设计稿：左侧深色/浅色导航 + 右侧宽敞主内容） -->
@@ -59,14 +59,6 @@
             </button>
           </div>
           <div class="playlist-scroll" id="playlistNav"></div>
-        </div>
-
-        <div class="sidebar-footer">
-          <div class="backup-row">
-            <button class="btn xs ghost" id="exportBtn">导出备份</button>
-            <button class="btn xs ghost" id="importBtn">导入备份</button>
-          </div>
-          <input type="file" id="importFile" accept="application/json,.json" style="display:none">
         </div>
       </aside>
 
@@ -207,7 +199,8 @@
       <div class="drawer-head">
         <div class="drawer-tabs">
           <button class="drawer-tab active" data-drawer="queue">播放队列 <span id="qcount">0</span></button>
-          <button class="drawer-tab" data-drawer="settings">记忆设置</button>
+          <button class="drawer-tab" data-drawer="fx">音效</button>
+          <button class="drawer-tab" data-drawer="settings">设置</button>
         </div>
         <button class="icon-btn" id="closeDrawerBtn" title="关闭">✕</button>
       </div>
@@ -217,6 +210,75 @@
           <span class="muted" id="queueTitle">当前播放队列</span>
         </div>
         <div id="queue" class="queue-list"></div>
+      </div>
+
+      <div id="drawerFx" class="drawer-pane" style="display:none">
+        <div class="settings-card fx-master-card">
+          <div class="setting-row">
+            <span style="font-weight:600">声音增强引擎</span>
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="btn xs ghost" id="fxResetBtn" title="恢复全部默认音效">重置</button>
+              <button class="switch on" id="toggleFxEnabled" role="switch" aria-checked="true"><i></i></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="fx-body" id="fxBody">
+          <div class="settings-card fx-card">
+            <div class="fx-section-head">
+              <span>均衡器预设</span>
+              <div class="fx-seg">
+                <button class="fx-seg-btn" data-fx-bands="5">5 段</button>
+                <button class="fx-seg-btn active" data-fx-bands="10">10 段</button>
+              </div>
+            </div>
+            <div class="fx-presets" id="fxPresetList"></div>
+            <div class="fx-eq-grid" id="fxEqGrid"></div>
+          </div>
+
+          <div class="settings-card fx-card">
+            <div class="fx-section-head">
+              <span>防爆音 / 音量均衡</span>
+              <span class="muted" id="fxCompHint" style="font-size:11px">拉平音量差</span>
+            </div>
+            <div class="fx-comp-row">
+              <button class="fx-pill" data-fx-comp="off">关闭</button>
+              <button class="fx-pill active" data-fx-comp="normal">标准均衡</button>
+              <button class="fx-pill" data-fx-comp="night">深夜护耳</button>
+            </div>
+          </div>
+
+          <div class="settings-card fx-card">
+            <div class="fx-section-head">
+              <span>立体声场扩展</span>
+              <span class="mono" id="fxStereoVal" style="font-size:11.5px">0%</span>
+            </div>
+            <input class="fx-range" id="fxStereoRange" type="range" min="0" max="100" step="5" value="0">
+            <div class="fx-section-head" style="margin-top:4px">
+              <span>电子管温暖 / 高频激励</span>
+              <span class="mono" id="fxExciterVal" style="font-size:11.5px">0%</span>
+            </div>
+            <input class="fx-range" id="fxExciterRange" type="range" min="0" max="100" step="5" value="0">
+            <div class="fx-section-head" style="margin-top:4px">
+              <span>声学空间混响</span>
+              <span class="muted" id="fxReverbHint" style="font-size:11px">关闭</span>
+            </div>
+            <div class="fx-reverb-row">
+              <button class="fx-pill active" data-fx-reverb="off">关闭</button>
+              <button class="fx-pill" data-fx-reverb="studio">录音棚</button>
+              <button class="fx-pill" data-fx-reverb="live">Live</button>
+              <button class="fx-pill" data-fx-reverb="hall">音乐厅</button>
+            </div>
+            <div class="setting-row" style="margin-top:4px">
+              <span>切歌 / 暂停平滑淡入淡出</span>
+              <button class="switch on" id="toggleSmoothFade" role="switch" aria-checked="true"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <span>底栏实时频谱条</span>
+              <button class="switch on" id="toggleSpectrum" role="switch" aria-checked="true"><i></i></button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div id="drawerSettings" class="drawer-pane" style="display:none">
@@ -230,6 +292,15 @@
             <button class="switch on" id="toggleWindowMode" role="switch" aria-checked="true"><i></i></button>
           </div>
           <div class="setting-row">
+            <span>默认音质偏好</span>
+            <select class="select xs" id="preferQualitySelect" style="height:28px;font-size:11.5px;max-width:168px">
+              <option value="auto">自动最高（优先 Hi-Res）</option>
+              <option value="30280">192k AAC</option>
+              <option value="30232">132k AAC</option>
+              <option value="30216">64k AAC</option>
+            </select>
+          </div>
+          <div class="setting-row">
             <span>播完自动切歌</span>
             <button class="switch on" id="toggleAutoNext" role="switch" aria-checked="true"><i></i></button>
           </div>
@@ -241,6 +312,17 @@
             <span class="muted">当前曲目已记忆进度</span>
             <span class="mono" id="savedPosText">--:--</span>
           </div>
+        </div>
+        <div class="settings-card settings-backup-card">
+          <div class="setting-row">
+            <span>本地数据备份（JSON）</span>
+            <span class="muted" style="font-size:11.5px">歌单与进度</span>
+          </div>
+          <div class="backup-row">
+            <button class="btn sm ghost" id="exportBtn">导出备份</button>
+            <button class="btn sm ghost" id="importBtn">导入备份</button>
+          </div>
+          <input type="file" id="importFile" accept="application/json,.json" style="display:none">
         </div>
         <div class="settings-actions">
           <button class="btn sm ghost" id="restartTrack">↺ 当前曲目从头播</button>
@@ -360,6 +442,7 @@
 
     <!-- 底部播放控制栏 -->
     <footer class="player-bar" id="playerBar">
+      <canvas class="bar-spectrum" id="barSpectrum" aria-hidden="true"></canvas>
       <div class="bar-left">
         <div class="mini-disc-wrap" id="miniDiscBtn" title="进入沉浸模式 / 歌词页 (L)">
           <img class="mini-art" id="mini" referrerpolicy="no-referrer" alt="">
@@ -398,6 +481,11 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
           </button>
           <button class="ctrl-btn lyric-btn" id="lyricToggleBtn" title="沉浸模式 / 歌词 (L)">词</button>
+          <div class="bar-rate-group" title="播放倍速控制（0.5x – 2.0x）">
+            <button class="bar-rate-btn" id="barRateSlow" title="慢速播放 (-0.1x)" aria-label="慢速播放">−</button>
+            <button class="bar-rate-val mono" id="barRateReset" title="当前倍速（点击恢复 1.0x）">1.0x</button>
+            <button class="bar-rate-btn" id="barRateFast" title="快速播放 (+0.1x)" aria-label="快速播放">+</button>
+          </div>
         </div>
 
         <div class="scrubber-row">
@@ -412,7 +500,10 @@
       </div>
 
       <div class="bar-right">
-        <span class="bar-quality-tag" id="qualityBadge">DASH</span>
+        <button class="bar-quality-tag" id="qualityBadge" title="点击切换当前曲目音质">DASH</button>
+        <button class="ctrl-btn" id="barFxToggle" title="音效增强（EQ / 防爆音 / 立体声场）">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        </button>
         <button class="ctrl-btn" id="muteBtn" title="静音/取消静音"></button>
         <input class="vol-slider" id="volume" type="range" min="0" max="1" step="0.01" value="0.7">
         <button class="ctrl-btn" id="barDrawerToggle" title="播放队列与设置">
@@ -523,6 +614,7 @@
   </div>
 
   <script src="../src/core/storage.js"></script>
+  <script src="../src/player/audio-fx.js"></script>
   <script src="../src/player/player.js"></script>
 </body>
 </html>

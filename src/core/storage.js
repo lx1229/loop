@@ -94,6 +94,7 @@
         activePlaylistId: DEFAULT_PLAYLIST_ID,
         theme: "dark", // dark | light
         windowMode: "popup", // popup | tab
+        preferQuality: "auto", // auto | 30280 | 30232 | 30216
         playMode: "loop", // order | loop | single | shuffle
         volume: 0.7,
         autoPlayNext: true,
@@ -106,6 +107,18 @@
           fontSize: 18,
           fontFamily: "serif", // serif | sans | kai | round
           color: "#fff4d6",
+        },
+        audioFx: {
+          enabled: true,
+          preset: "flat",
+          bandCount: 10, // 5 | 10
+          bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          compressor: "normal", // off | normal | night
+          stereoWidth: 0, // 0..100
+          exciter: 0, // 0..100
+          reverb: "off", // off | studio | live | hall
+          smoothFade: true,
+          spectrum: true,
         },
       },
     };
@@ -136,6 +149,7 @@
           lastPlayedAt: Number.isFinite(t.lastPlayedAt) ? t.lastPlayedAt : 0,
           lyrics: typeof t.lyrics === "string" ? t.lyrics : "",
           lyricOffset: Number.isFinite(t.lyricOffset) ? t.lyricOffset : 0,
+          isHiRes: Boolean(t.isHiRes),
         };
       }
     }
@@ -212,6 +226,9 @@
         activePlaylistId,
         theme: rawMem.theme === "light" ? "light" : "dark",
         windowMode: rawMem.windowMode === "tab" ? "tab" : "popup",
+        preferQuality: ["auto", "30280", "30232", "30216"].includes(String(rawMem.preferQuality))
+          ? String(rawMem.preferQuality)
+          : "auto",
         playMode: validModes.has(rawMem.playMode) ? rawMem.playMode : "loop",
         volume:
           Number.isFinite(rawMem.volume) && rawMem.volume >= 0 && rawMem.volume <= 1
@@ -241,6 +258,31 @@
               ? rawMem.lyricStyle.color
               : "#fff4d6",
         },
+        audioFx: (() => {
+          const fx = rawMem.audioFx && typeof rawMem.audioFx === "object" ? rawMem.audioFx : {};
+          const rawBands = Array.isArray(fx.bands) && fx.bands.length === 10
+            ? fx.bands.map((v) => {
+                const n = Number(v);
+                return Number.isFinite(n) ? Math.max(-12, Math.min(12, Math.round(n * 2) / 2)) : 0;
+              })
+            : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+          const validComp = new Set(["off", "normal", "night"]);
+          const validReverb = new Set(["off", "studio", "live", "hall"]);
+          const sw = Number(fx.stereoWidth);
+          const ex = Number(fx.exciter);
+          return {
+            enabled: fx.enabled !== undefined ? Boolean(fx.enabled) : true,
+            preset: typeof fx.preset === "string" && fx.preset ? fx.preset : "flat",
+            bandCount: fx.bandCount === 5 ? 5 : 10,
+            bands: rawBands,
+            compressor: validComp.has(fx.compressor) ? fx.compressor : "normal",
+            stereoWidth: Number.isFinite(sw) ? Math.max(0, Math.min(100, Math.round(sw))) : 0,
+            exciter: Number.isFinite(ex) ? Math.max(0, Math.min(100, Math.round(ex))) : 0,
+            reverb: validReverb.has(fx.reverb) ? fx.reverb : "off",
+            smoothFade: fx.smoothFade !== undefined ? Boolean(fx.smoothFade) : true,
+            spectrum: fx.spectrum !== undefined ? Boolean(fx.spectrum) : true,
+          };
+        })(),
       },
     };
   }
@@ -339,6 +381,7 @@
       lastPlayedAt: existing?.lastPlayedAt || 0,
       lyrics: typeof meta.lyrics === "string" ? meta.lyrics : (existing?.lyrics || ""),
       lyricOffset: Number.isFinite(meta.lyricOffset) ? meta.lyricOffset : (existing?.lyricOffset || 0),
+      isHiRes: meta.isHiRes !== undefined ? Boolean(meta.isHiRes) : Boolean(existing?.isHiRes),
     };
     store.tracks[parsed.id] = track;
     return track;
