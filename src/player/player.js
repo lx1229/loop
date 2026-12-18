@@ -125,17 +125,30 @@
     return { trackName: raw.slice(0, 50), artistName: "" };
   }
 
+  const STREAM_URL_MAX_AGE_MS = 90 * 60 * 1000;
+  const STALL_TIMEOUT_MS = 7000;
+  const WATCHDOG_INTERVAL_MS = 2000;
+  let stallWatchdogTimer = null;
+  let playActionSeq = 0;
+
   let playback = {
     trackId: null,
     playlistId: null,
     urls: [],
     urlIndex: 0,
-    refreshedOnce: false,
+    refreshCount: 0,
+    streamFetchedAt: 0,
     qualityLabel: "",
     loading: false,
+    buffering: false,
+    recovering: false,
     loadToken: 0,
     pendingSeek: 0,
+    silentSeek: false,
     autoPlayOnLoad: false,
+    lastProgressTime: 0,
+    lastProgressWallAt: 0,
+    smoothSinceAt: 0,
   };
 
   let importState = { collections: [], selectedIdx: 0, loading: false, error: "" };
@@ -151,22 +164,36 @@
     reqToken: 0,
   };
 
-  function callBgApi(type, payload) {
+  function callBgApi(type, payload, timeoutMs = 18000) {
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("后台响应超时，请稍后重试"));
+      }, timeoutMs);
+
+      const finish = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(arg);
+      };
+
       try {
         chrome.runtime.sendMessage({ type, payload }, (res) => {
           if (chrome.runtime.lastError) {
-            reject(new Error(chrome.runtime.lastError.message));
+            finish(reject, new Error(chrome.runtime.lastError.message));
             return;
           }
           if (!res?.ok) {
-            reject(new Error(res?.error || "请求失败"));
+            finish(reject, new Error(res?.error || "请求失败"));
             return;
           }
-          resolve(res.data);
+          finish(resolve, res.data);
         });
       } catch (err) {
-        reject(err);
+        finish(reject, err);
       }
     });
   }
@@ -493,7 +520,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      const isPlaying = !audio.paused && !playback.loading;
+      const isPlaying = !audio.paused && !playback.loading && !playback.buffering;
       const hasData = isPlaying && fxEngine.getFrequencyData(spectrumBins);
 
       // 宽幅居中频谱柱（每根宽 4px，间距 3px，带缓慢回落的峰值帽）
@@ -763,9 +790,92 @@
 
   // ==================== 音频引擎 ====================
 
+  function isStreamExpired() {
+    return playback.streamFetchedAt > 0 && Date.now() - playback.streamFetchedAt > STREAM_URL_MAX_AGE_MS;
+  }
+
+  function stopPlaybackWatchdog() {
+    if (stallWatchdogTimer) {
+      clearInterval(stallWatchdogTimer);
+      stallWatchdogTimer = null;
+    }
+  }
+
+  function startPlaybackWatchdog() {
+    stopPlaybackWatchdog();
+    playback.lastProgressTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    playback.lastProgressWallAt = Date.now();
+    stallWatchdogTimer = setInterval(() => {
+      if (!playback.trackId || !playback.autoPlayOnLoad) {
+        stopPlaybackWatchdog();
+        return;
+      }
+      if (playback.loading || playback.recovering) return;
+      if (audio.paused && !playback.buffering) {
+        stopPlaybackWatchdog();
+        return;
+      }
+
+      const nowTs = Date.now();
+      const curTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      if (Math.abs(curTime - playback.lastProgressTime) > 0.05) {
+        playback.lastProgressTime = curTime;
+        playback.lastProgressWallAt = nowTs;
+        if (playback.buffering) {
+          playback.buffering = false;
+          updatePlayerBar();
+          updatePlayingVisuals();
+        }
+        return;
+      }
+
+      if (nowTs - playback.lastProgressWallAt >= STALL_TIMEOUT_MS) {
+        recoverPlayback("stalled");
+      }
+    }, WATCHDOG_INTERVAL_MS);
+  }
+
+  function safePlayAudio({ fadeIn = true, token = playback.loadToken } = {}) {
+    if (token !== playback.loadToken) return Promise.resolve(false);
+    if (fadeIn) {
+      fxEngine?.fadeIn(0.24);
+    } else {
+      fxEngine?.resetFadeImmediate();
+      fxEngine?.resume();
+    }
+    playback.lastProgressWallAt = Date.now();
+    startPlaybackWatchdog();
+
+    return audio
+      .play()
+      .then(() => {
+        if (token !== playback.loadToken) return false;
+        fxEngine?.ensureAudible();
+        return true;
+      })
+      .catch((err) => {
+        if (token !== playback.loadToken) return false;
+        if (err?.name === "AbortError") return false;
+        if (err?.name === "NotAllowedError") {
+          fxEngine?.resetFadeImmediate();
+          playback.autoPlayOnLoad = false;
+          playback.buffering = false;
+          stopPlaybackWatchdog();
+          updatePlayerBar();
+          updatePlayingVisuals();
+          toast("浏览器拦截了自动播放，请点击播放按钮");
+          return false;
+        }
+        recoverPlayback("play_error");
+        return false;
+      });
+  }
+
   async function loadAndPlayTrack(track, { playlistId = null, autoPlay = true, restoreProgress = true } = {}) {
     if (!track) return;
     persistCurrentProgress(true);
+    stopPlaybackWatchdog();
+    playActionSeq += 1;
 
     const savedTrack = S.upsertTrack(store, track);
     const token = ++playback.loadToken;
@@ -783,12 +893,19 @@
       playlistId: playlistId || store.memory.activePlaylistId,
       urls: [],
       urlIndex: 0,
-      refreshedOnce: false,
+      refreshCount: 0,
+      streamFetchedAt: 0,
       qualityLabel: "解析中",
       loading: true,
+      buffering: autoPlay,
+      recovering: false,
       loadToken: token,
       pendingSeek: shouldSeek ? savedPos.time : 0,
+      silentSeek: false,
       autoPlayOnLoad: autoPlay,
+      lastProgressTime: shouldSeek ? savedPos.time : 0,
+      lastProgressWallAt: Date.now(),
+      smoothSinceAt: 0,
     };
 
     store.memory.lastTrackId = savedTrack.id;
@@ -802,6 +919,7 @@
     scheduleSave();
 
     updateNowPlayingUI();
+    updatePlayerBar();
     loadLyricsForTrack(savedTrack);
     renderQueue();
     if (store.memory.activeTab !== "search") renderList();
@@ -833,6 +951,7 @@
       playback.hasHiRes = hasHiRes;
       playback.hiResPlayable = Boolean(info.hiResPlayable);
       playback.urlIndex = 0;
+      playback.streamFetchedAt = Date.now();
       playback.qualityLabel = info.qualityLabel || "DASH";
       playback.loading = false;
       if (hiResChanged) {
@@ -847,74 +966,114 @@
         if (token !== playback.loadToken) return;
       }
 
+      const wantPlay = playback.autoPlayOnLoad;
+      playback.buffering = wantPlay;
       audio.src = playback.urls[0];
       audio.load();
-      if (!shouldSeek) audio.currentTime = 0;
       updateNowPlayingUI();
+      updatePlayerBar();
       updateMediaSession(savedTrack);
 
-      if (autoPlay) {
-        try {
-          fxEngine?.fadeIn(0.28);
-          await audio.play();
-        } catch {
-          fxEngine?.resetFadeImmediate();
-          toast("浏览器拦截了自动播放，请点击播放按钮");
-        }
+      if (wantPlay) {
+        safePlayAudio({ fadeIn: true, token });
+      } else {
+        fxEngine?.resetFadeImmediate();
       }
     } catch (err) {
       if (token !== playback.loadToken) return;
       playback.loading = false;
+      playback.buffering = false;
       playback.qualityLabel = "失败";
+      stopPlaybackWatchdog();
       updateNowPlayingUI();
+      updatePlayerBar();
       toast(`播放失败：${err?.message || "无法获取音频流"}`);
     }
   }
 
-  async function handleAudioError() {
-    if (!playback.trackId || !audio.src) return;
+  async function recoverPlayback(reason = "error") {
+    if (!playback.trackId || playback.loading || playback.recovering) return;
+    if (!audio.src && reason === "error") return;
+
+    const token = playback.loadToken;
+    playback.recovering = true;
+    playback.buffering = playback.autoPlayOnLoad;
+    updatePlayerBar();
+    updatePlayingVisuals();
+
     const resumeAt =
       Number.isFinite(audio.currentTime) && audio.currentTime > 1
         ? audio.currentTime
         : playback.pendingSeek;
 
-    if (playback.urlIndex + 1 < playback.urls.length) {
+    // 1. 优先尝试当前音频流列表中的下一个备用 CDN 节点（若流尚未过期）
+    if (!isStreamExpired() && playback.urlIndex + 1 < playback.urls.length) {
       playback.urlIndex += 1;
       playback.pendingSeek = resumeAt;
+      playback.silentSeek = true;
+      playback.lastProgressWallAt = Date.now();
+      if (reason === "stalled") {
+        toast("音频缓冲卡顿，正在切换备用线路…");
+      }
       audio.src = playback.urls[playback.urlIndex];
       audio.load();
-      if (playback.autoPlayOnLoad) audio.play().catch(() => {});
+      playback.recovering = false;
+      if (playback.autoPlayOnLoad) {
+        safePlayAudio({ fadeIn: false, token });
+      }
       return;
     }
 
-    if (!playback.refreshedOnce) {
-      playback.refreshedOnce = true;
+    // 2. 所有备用节点失效或直链过期时，重新向 B 站拉取全新签名的音频流（最多自动重试 2 次）
+    if (playback.refreshCount < 2) {
+      playback.refreshCount += 1;
       const track = currentTrack();
       if (track) {
-        toast("音频流波动，正在重新拉取…");
-        const token = playback.loadToken;
+        toast(reason === "stalled" ? "音频连接超时，正在重新拉取音频流…" : "音频流波动，正在重新拉取…");
         try {
           const info = await callBgApi("BILIMUSIC_API_GET_AUDIO", {
             bvid: track.bvid,
             p: track.p || 1,
             url: track.url,
+            preferQuality: store.memory.preferQuality || "auto",
           });
           if (token !== playback.loadToken) return;
           playback.urls = info.urls || [];
+          playback.qualities = Array.isArray(info.qualities) ? info.qualities : playback.qualities;
+          playback.qualityId = Number(info.qualityId) || playback.qualityId;
+          playback.qualityLabel = info.qualityLabel || playback.qualityLabel;
           playback.urlIndex = 0;
+          playback.streamFetchedAt = Date.now();
           playback.pendingSeek = resumeAt;
+          playback.silentSeek = true;
+          playback.lastProgressWallAt = Date.now();
           if (playback.urls.length) {
             audio.src = playback.urls[0];
             audio.load();
-            if (playback.autoPlayOnLoad) audio.play().catch(() => {});
+            playback.recovering = false;
+            updateNowPlayingUI();
+            if (playback.autoPlayOnLoad) {
+              safePlayAudio({ fadeIn: true, token });
+            }
             return;
           }
         } catch {}
       }
     }
 
-    toast("音频加载失败，可能该视频受限或已失效");
+    if (token !== playback.loadToken) return;
+    playback.recovering = false;
+    playback.buffering = false;
+    playback.autoPlayOnLoad = false;
+    stopPlaybackWatchdog();
+    fxEngine?.resetFadeImmediate();
+    toast("音频加载失败，可能该视频受限或网络异常");
     updatePlayerBar();
+    updatePlayingVisuals();
+  }
+
+  function handleAudioError() {
+    recoverPlayback("error");
   }
 
   function updateMediaSession(track) {
@@ -953,34 +1112,57 @@
       return;
     }
 
-    if (!audio.src && !playback.loading) {
-      loadAndPlayTrack(track, { playlistId: playback.playlistId, autoPlay: true });
+    const actionSeq = ++playActionSeq;
+
+    // 正在拉取音频流时，仅同步用户播放/暂停意图，避免误播放旧流
+    if (playback.loading) {
+      const wantPlay = forcePlay !== null ? forcePlay : !playback.autoPlayOnLoad;
+      playback.autoPlayOnLoad = wantPlay;
+      playback.buffering = wantPlay;
+      updatePlayerBar();
       return;
     }
 
-    const shouldPlay = forcePlay !== null ? forcePlay : audio.paused;
+    const shouldPlay = forcePlay !== null ? forcePlay : (audio.paused && !playback.buffering);
     if (shouldPlay) {
+      // 无可用流、已出错或签名直链已超过有效期时，自动重新拉取最新音频流
+      if (
+        !audio.src ||
+        audio.error ||
+        isStreamExpired() ||
+        (audio.readyState === 0 && audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE)
+      ) {
+        loadAndPlayTrack(track, {
+          playlistId: playback.playlistId,
+          autoPlay: true,
+          restoreProgress: true,
+        });
+        return;
+      }
+
       playback.autoPlayOnLoad = true;
-      fxEngine?.fadeIn(0.22);
-      audio.play().catch(() => {
-        fxEngine?.resetFadeImmediate();
-        toast("播放启动失败，请重试");
-      });
+      playback.buffering = audio.readyState < 3;
+      safePlayAudio({ fadeIn: true });
     } else {
       playback.autoPlayOnLoad = false;
-      if (fxEngine && getAudioFx().enabled && getAudioFx().smoothFade) {
+      playback.buffering = false;
+      stopPlaybackWatchdog();
+      if (fxEngine && getAudioFx().enabled && getAudioFx().smoothFade && !audio.paused) {
         fxEngine.fadeOut(0.15).then(() => {
-          if (!playback.autoPlayOnLoad) {
+          if (actionSeq === playActionSeq && !playback.autoPlayOnLoad) {
             audio.pause();
             fxEngine.resetFadeImmediate();
             updatePlayerBar();
+            updatePlayingVisuals();
           }
         });
       } else {
         audio.pause();
+        fxEngine?.resetFadeImmediate();
       }
     }
     updatePlayerBar();
+    updatePlayingVisuals();
   }
 
   function jumpTrack(step) {
@@ -1031,20 +1213,82 @@
       playback.pendingSeek < audio.duration - 2
     ) {
       audio.currentTime = playback.pendingSeek;
-      if (playback.autoPlayOnLoad) toast(`已恢复上次进度 ${fmt(playback.pendingSeek)}`);
+      if (playback.autoPlayOnLoad && !playback.silentSeek) {
+        toast(`已恢复上次进度 ${fmt(playback.pendingSeek)}`);
+      }
       playback.pendingSeek = 0;
+      playback.silentSeek = false;
     }
     updatePlayerBar();
   });
 
+  audio.addEventListener("waiting", () => {
+    if (!audio.paused && playback.autoPlayOnLoad) {
+      playback.buffering = true;
+      playback.smoothSinceAt = 0;
+      startPlaybackWatchdog();
+      updatePlayerBar();
+      updatePlayingVisuals();
+    }
+  });
+
+  audio.addEventListener("stalled", () => {
+    if (!audio.paused && playback.autoPlayOnLoad) {
+      playback.buffering = true;
+      playback.smoothSinceAt = 0;
+      startPlaybackWatchdog();
+      updatePlayerBar();
+      updatePlayingVisuals();
+    }
+  });
+
+  audio.addEventListener("canplay", () => {
+    if (playback.buffering && !playback.loading && !playback.recovering) {
+      playback.buffering = false;
+      playback.lastProgressWallAt = Date.now();
+      updatePlayerBar();
+      updatePlayingVisuals();
+    }
+  });
+
+  audio.addEventListener("playing", () => {
+    playback.buffering = false;
+    playback.lastProgressTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    playback.lastProgressWallAt = Date.now();
+    if (!playback.smoothSinceAt) playback.smoothSinceAt = Date.now();
+    fxEngine?.ensureAudible();
+    startPlaybackWatchdog();
+    startSpectrumLoop();
+    updateNowPlayingUI();
+    updatePlayerBar();
+    updatePlayingVisuals();
+  });
+
   audio.addEventListener("timeupdate", () => {
+    const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    if (Math.abs(cur - playback.lastProgressTime) > 0.05) {
+      const nowTs = Date.now();
+      playback.lastProgressTime = cur;
+      playback.lastProgressWallAt = nowTs;
+      if (playback.buffering) {
+        playback.buffering = false;
+        updatePlayingVisuals();
+      }
+      if (!playback.smoothSinceAt) {
+        playback.smoothSinceAt = nowTs;
+      } else if (playback.refreshCount > 0 && nowTs - playback.smoothSinceAt > 15000) {
+        // 连续稳定播放超过 15 秒后重置自动重试计数，避免长时间听歌后期无法自愈
+        playback.refreshCount = 0;
+      }
+    }
     persistCurrentProgress(false);
     updatePlayerBar();
-    syncLyricsHighlight(audio.currentTime || 0, false);
+    syncLyricsHighlight(cur, false);
   });
 
   audio.addEventListener("play", () => {
     fxEngine?.resume();
+    startPlaybackWatchdog();
     startSpectrumLoop();
     updateNowPlayingUI();
     updatePlayerBar();
@@ -1052,6 +1296,9 @@
   });
 
   audio.addEventListener("pause", () => {
+    playback.buffering = false;
+    playback.smoothSinceAt = 0;
+    stopPlaybackWatchdog();
     persistCurrentProgress(true);
     updateNowPlayingUI();
     updatePlayerBar();
@@ -1059,13 +1306,24 @@
   });
 
   audio.addEventListener("ended", () => {
+    stopPlaybackWatchdog();
+    playback.buffering = false;
     if (playback.trackId) {
       S.savePosition(store, playback.trackId, 0, audio.duration || 0);
       scheduleSave(true);
     }
     if (store.memory.playMode === "single") {
-      audio.currentTime = 0;
-      audio.play().catch(() => {});
+      const t = currentTrack();
+      if (t && isStreamExpired()) {
+        loadAndPlayTrack(t, {
+          playlistId: playback.playlistId,
+          autoPlay: true,
+          restoreProgress: false,
+        });
+      } else {
+        audio.currentTime = 0;
+        safePlayAudio({ fadeIn: false });
+      }
       return;
     }
     if (store.memory.autoPlayNext) jumpTrack(1);
@@ -1073,10 +1331,17 @@
 
   audio.addEventListener("error", handleAudioError);
 
+  window.addEventListener("online", () => {
+    if (playback.trackId && playback.autoPlayOnLoad && (playback.buffering || audio.error)) {
+      playback.refreshCount = 0;
+      recoverPlayback("online");
+    }
+  });
+
   // ==================== UI 渲染 ====================
 
   function updatePlayingVisuals() {
-    const isPlaying = !audio.paused && !playback.loading;
+    const isPlaying = !audio.paused && !playback.loading && !playback.buffering;
     document.querySelectorAll(".eq-bars").forEach((el) => {
       el.classList.toggle("paused", !isPlaying);
     });
@@ -1251,8 +1516,9 @@
   }
 
   function updatePlayerBar() {
-    const isPlaying = !audio.paused && !playback.loading;
-    $("#play").innerHTML = playback.loading
+    const isBusy = playback.loading || playback.buffering || playback.recovering;
+    const isPlaying = !audio.paused && !isBusy;
+    $("#play").innerHTML = isBusy
       ? ICONS.loading
       : isPlaying
         ? ICONS.pause
@@ -2236,12 +2502,15 @@
         playback.qualityId = q.id;
         playback.qualityLabel = q.label;
         playback.pendingSeek = resumeTime;
+        playback.silentSeek = true;
         audio.src = playback.urls[0];
         audio.load();
         updateNowPlayingUI();
         if (wasPlaying) {
-          fxEngine?.fadeIn(0.2);
-          audio.play().catch(() => {});
+          playback.autoPlayOnLoad = true;
+          playback.buffering = true;
+          updatePlayerBar();
+          safePlayAudio({ fadeIn: true });
         }
         toast(`已切换音质：${q.label}`);
       }
@@ -2690,7 +2959,8 @@
     if (id === "next") return jumpTrack(1);
     if (id === "restartTrack") {
       audio.currentTime = 0;
-      audio.play().catch(() => {});
+      playback.autoPlayOnLoad = true;
+      safePlayAudio({ fadeIn: false });
       persistCurrentProgress(true);
       toast("已从头开始播放");
       return;
@@ -2831,7 +3101,10 @@
       if (Number.isFinite(t) && t >= 0 && Number.isFinite(audio.duration)) {
         const target = Math.min(audio.duration, Math.max(0, t - offset));
         audio.currentTime = target;
-        if (audio.paused) audio.play().catch(() => {});
+        if (audio.paused) {
+          playback.autoPlayOnLoad = true;
+          safePlayAudio({ fadeIn: false });
+        }
         syncLyricsHighlight(target, true);
       }
       return;

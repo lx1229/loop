@@ -78,6 +78,7 @@
     let fadeGain = null;
     let analyser = null;
     let initialized = false;
+    let isFadingOut = false;
     let currentConfig = {
       enabled: true,
       preset: "flat",
@@ -250,7 +251,7 @@
 
     function resume() {
       if (!initialized) init();
-      if (ctx && ctx.state === "suspended") {
+      if (ctx && ctx.state !== "running" && ctx.state !== "closed") {
         ctx.resume().catch(() => {});
       }
     }
@@ -329,11 +330,12 @@
     }
 
     function fadeIn(durationSec = 0.28) {
+      isFadingOut = false;
       resume();
       if (!initialized || !ctx || !fadeGain) return;
       const now = ctx.currentTime;
       fadeGain.gain.cancelScheduledValues(now);
-      if (!currentConfig.enabled || !currentConfig.smoothFade) {
+      if (!currentConfig.enabled || !currentConfig.smoothFade || ctx.state !== "running") {
         fadeGain.gain.setValueAtTime(1.0, now);
         return;
       }
@@ -342,23 +344,48 @@
     }
 
     function fadeOut(durationSec = 0.18) {
-      if (!initialized || !ctx || !fadeGain || !currentConfig.enabled || !currentConfig.smoothFade) {
+      if (
+        !initialized ||
+        !ctx ||
+        !fadeGain ||
+        ctx.state !== "running" ||
+        !currentConfig.enabled ||
+        !currentConfig.smoothFade
+      ) {
+        isFadingOut = false;
         return Promise.resolve();
       }
+      isFadingOut = true;
       const now = ctx.currentTime;
       const cur = Math.max(0.001, fadeGain.gain.value);
       const dur = Math.max(0.05, durationSec);
       fadeGain.gain.cancelScheduledValues(now);
       fadeGain.gain.setValueAtTime(cur, now);
       fadeGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-      return new Promise((resolve) => setTimeout(resolve, Math.round(dur * 1000)));
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          isFadingOut = false;
+          resolve();
+        }, Math.round(dur * 1000))
+      );
     }
 
     function resetFadeImmediate() {
+      isFadingOut = false;
       if (!initialized || !ctx || !fadeGain) return;
       const now = ctx.currentTime;
       fadeGain.gain.cancelScheduledValues(now);
       fadeGain.gain.setValueAtTime(1.0, now);
+    }
+
+    function ensureAudible() {
+      resume();
+      if (!initialized || !ctx || !fadeGain || isFadingOut) return;
+      if (fadeGain.gain.value < 0.05) {
+        const now = ctx.currentTime;
+        fadeGain.gain.cancelScheduledValues(now);
+        fadeGain.gain.setValueAtTime(1.0, now);
+      }
     }
 
     function getFrequencyData(outArray) {
@@ -378,6 +405,7 @@
       fadeIn,
       fadeOut,
       resetFadeImmediate,
+      ensureAudible,
       getFrequencyData,
       getBinCount,
     };

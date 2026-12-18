@@ -33,6 +33,19 @@
     }));
 
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    const sameRules =
+      existing.length === rules.length &&
+      rules.every((r) => {
+        const cur = existing.find((e) => e.id === r.id);
+        return (
+          cur &&
+          cur.condition?.urlFilter === r.condition?.urlFilter &&
+          JSON.stringify(cur.condition?.initiatorDomains || []) ===
+            JSON.stringify(r.condition?.initiatorDomains || [])
+        );
+      });
+    if (sameRules) return;
+
     const removeRuleIds = existing.map((r) => r.id);
 
     await chrome.declarativeNetRequest.updateDynamicRules({
@@ -208,14 +221,35 @@
     return 0;
   }
 
-  async function biliFetch(url) {
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        const timeoutErr = new Error("网络请求超时，请检查网络连接");
+        timeoutErr.isTimeout = true;
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function biliFetch(url, timeoutMs = 12000) {
     await ensureDynamicHeaderRules();
-    const res = await fetch(url, {
-      credentials: "include",
-      headers: {
-        Accept: "application/json, text/plain, */*",
+    const res = await fetchWithTimeout(
+      url,
+      {
+        credentials: "include",
+        headers: {
+          Accept: "application/json, text/plain, */*",
+        },
       },
-    });
+      timeoutMs
+    );
     if (!res.ok) {
       const err = new Error(`HTTP ${res.status}`);
       err.httpStatus = res.status;
@@ -247,9 +281,13 @@
       return wbiCache.mixinKey;
     }
     await ensureDynamicHeaderRules();
-    const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
-      credentials: "include",
-    });
+    const res = await fetchWithTimeout(
+      "https://api.bilibili.com/x/web-interface/nav",
+      {
+        credentials: "include",
+      },
+      10000
+    );
     const json = await res.json();
     const imgUrl = json?.data?.wbi_img?.img_url || "";
     const subUrl = json?.data?.wbi_img?.sub_url || "";
@@ -773,6 +811,26 @@
       playData = await biliFetch(`https://api.bilibili.com/x/player/playurl?${qs}`);
     }
 
+    const scoreAudioCdnUrl = (rawUrl) => {
+      try {
+        const host = new URL(rawUrl).hostname.toLowerCase();
+        // 优先稳定的官方 CDN 节点，降低 MCDN / PCDN 节点偶发卡死与 Range 挂起的概率
+        if (host.includes("mcdn.") || host.includes("pcdn.") || host.includes("szbdyd.com")) {
+          return 10;
+        }
+        if (host.endsWith(".bilivideo.com")) {
+          if (host.startsWith("upos-")) return 100;
+          if (host.startsWith("cn-")) return 90;
+          return 85;
+        }
+        if (host.endsWith(".akamaized.net")) return 80;
+        if (host.endsWith(".bilivideo.cn")) return 60;
+        return 20;
+      } catch {
+        return 0;
+      }
+    };
+
     const collectStreamUrls = (stream) => {
       const list = [];
       const seen = new Set();
@@ -788,7 +846,11 @@
       push(stream?.baseUrl || stream?.base_url);
       const backups = stream?.backupUrl || stream?.backup_url || [];
       if (Array.isArray(backups)) backups.forEach(push);
-      return list;
+      // 按节点稳定性降序排列（保持同分节点的原始相对顺序）
+      return list
+        .map((u, idx) => ({ u, idx, score: scoreAudioCdnUrl(u) }))
+        .sort((a, b) => b.score - a.score || a.idx - b.idx)
+        .map((item) => item.u);
     };
 
     const qualities = [];
