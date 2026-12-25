@@ -68,15 +68,18 @@
     dynamicRulesPromise = null;
     ensureDynamicHeaderRules();
     setupContextMenus(true);
+    ensureSyncAlarm();
   });
 
   chrome.runtime.onStartup.addListener(() => {
     dynamicRulesPromise = null;
     ensureDynamicHeaderRules();
     setupContextMenus(true);
+    ensureSyncAlarm();
   });
 
   ensureDynamicHeaderRules();
+  ensureSyncAlarm();
 
   /**
    * 轻量级纯 JS MD5（用于 B 站 WBI 接口签名）
@@ -485,11 +488,28 @@
         }
       }
       if (tracks.length > 0) {
+        const ownerMid = String(data.ugc_season.mid || data.owner?.mid || "");
+        const seasonId = String(data.ugc_season.id || "");
         collections.push({
           type: "season",
           label: "UP主合集",
           name: data.ugc_season.title || data.title || "B站合集",
           tracks,
+          source: seasonId
+            ? {
+                type: "season",
+                key: `season:${ownerMid || "0"}:${seasonId}`,
+                mid: ownerMid,
+                seasonId,
+                fid: "",
+                bvid: String(data.bvid || bvid),
+                url: ownerMid
+                  ? `https://space.bilibili.com/${ownerMid}/lists/${seasonId}?type=season`
+                  : `https://www.bilibili.com/video/${data.bvid || bvid}/`,
+                ownerName: author,
+                label: "UP主合集",
+              }
+            : null,
         });
       }
     }
@@ -516,6 +536,17 @@
         label: "视频分P",
         name: data.title || "多P视频",
         tracks,
+        source: {
+          type: "pages",
+          key: `pages:${data.bvid}`,
+          mid: String(data.owner?.mid || ""),
+          seasonId: "",
+          fid: "",
+          bvid: String(data.bvid),
+          url: `https://www.bilibili.com/video/${data.bvid}/`,
+          ownerName: author,
+          label: "视频分P",
+        },
       });
     }
 
@@ -543,20 +574,24 @@
   }
 
   /**
-   * 解析 B 站收藏夹（含已登录账号的私密收藏夹，最多拉取 10 页 = 200 首）
+   * 解析 B 站收藏夹（含已登录账号的私密收藏夹，最多拉取 25 页 = 500 首）
    */
   async function fetchFavList(fid) {
     const tracks = [];
     let name = `B站收藏夹 ${fid}`;
+    let ownerMid = "";
+    let ownerName = "";
     let page = 1;
     let hasMore = true;
 
-    while (hasMore && page <= 10) {
+    while (hasMore && page <= 25) {
       const data = await biliFetch(
         `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${encodeURIComponent(fid)}&pn=${page}&ps=20&platform=web`
       );
-      if (page === 1 && data?.info?.title) {
-        name = data.info.title;
+      if (page === 1 && data?.info) {
+        if (data.info.title) name = data.info.title;
+        if (data.info.upper?.mid) ownerMid = String(data.info.upper.mid);
+        if (data.info.upper?.name) ownerName = String(data.info.upper.name);
       }
       const medias = Array.isArray(data?.medias) ? data.medias : [];
       for (const m of medias) {
@@ -582,6 +617,19 @@
           label: "B站收藏夹",
           name,
           tracks,
+          source: {
+            type: "fav",
+            key: `fav:${fid}`,
+            mid: ownerMid,
+            seasonId: "",
+            fid: String(fid),
+            bvid: "",
+            url: ownerMid
+              ? `https://space.bilibili.com/${ownerMid}/favlist?fid=${fid}`
+              : `https://www.bilibili.com/medialist/detail/ml${fid}`,
+            ownerName,
+            label: "B站收藏夹",
+          },
         },
       ],
     };
@@ -637,9 +685,62 @@
           label: "稍后再看",
           name: "B站稍后再看",
           tracks,
+          source: {
+            type: "toview",
+            key: "toview:self",
+            mid: user.mid || "",
+            seasonId: "",
+            fid: "",
+            bvid: "",
+            url: "https://www.bilibili.com/watchlater/#/list",
+            ownerName: user.uname || "我的账号",
+            label: "稍后再看",
+          },
         },
       ],
     };
+  }
+
+  /**
+   * 获取当前登录账号收藏的合集 / 他人收藏夹列表（最多 5 页 = 100 个）
+   */
+  async function fetchMyCollectedSeasons() {
+    const user = await fetchCurrentBiliUser();
+    if (!user.isLogin || !user.mid) {
+      throw new Error("请先在 Chrome 中登录 bilibili.com 后再读取收藏的合集");
+    }
+    const items = [];
+    let page = 1;
+    let hasMore = true;
+
+    while (hasMore && page <= 5) {
+      const data = await biliFetch(
+        `https://api.bilibili.com/x/v3/fav/folder/collected/list?up_mid=${encodeURIComponent(user.mid)}&pn=${page}&ps=20&platform=web`
+      );
+      const list = Array.isArray(data?.list) ? data.list : [];
+      for (const f of list) {
+        if (!f || !f.id) continue;
+        // type === 21 为订阅的 UP 主合集 (ugc_season)，type === 11 为收藏的他人的收藏夹
+        const isSeason = Number(f.type) === 21;
+        const mid = String(f.mid || f.upper?.mid || "");
+        const id = String(f.id);
+        items.push({
+          id,
+          mid,
+          type: isSeason ? "season" : "fav",
+          isSeason,
+          sourceKey: isSeason ? `season:${mid || "0"}:${id}` : `fav:${id}`,
+          title: String(f.title || "未命名合集"),
+          ownerName: String(f.upper?.name || "Bilibili 创作者"),
+          count: Number(f.media_count) || 0,
+          cover: normalizeCover(f.cover || ""),
+        });
+      }
+      hasMore = Boolean(data?.has_more);
+      page += 1;
+    }
+
+    return { user, items };
   }
 
   /**
@@ -666,20 +767,22 @@
   }
 
   /**
-   * 解析 UP 主空间合集链接（mid + season_id）
+   * 解析 UP 主空间合集链接（mid + season_id，最多拉取 20 页 = 600 首）
    */
   async function fetchSpaceSeason(mid, sid) {
     const tracks = [];
     let name = `UP主合集 ${sid}`;
+    let ownerName = "";
     let page = 1;
     let total = 0;
 
-    while (page <= 4) {
+    while (page <= 20) {
       const data = await biliFetch(
         `https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?mid=${encodeURIComponent(mid)}&season_id=${encodeURIComponent(sid)}&page_num=${page}&page_size=30`
       );
-      if (page === 1 && data?.meta?.name) {
-        name = data.meta.name;
+      if (page === 1 && data?.meta) {
+        if (data.meta.name) name = data.meta.name;
+        if (data.meta.author) ownerName = String(data.meta.author);
       }
       total = Number(data?.page?.total) || 0;
       const archives = Array.isArray(data?.archives) ? data.archives : [];
@@ -690,7 +793,7 @@
           p: 1,
           url: `https://www.bilibili.com/video/${arc.bvid}/`,
           title: arc.title || "未知视频",
-          author: data?.meta?.author || "Bilibili 创作者",
+          author: ownerName || "Bilibili 创作者",
           cover: normalizeCover(arc.pic),
           duration: Number(arc.duration) || 0,
         });
@@ -706,9 +809,60 @@
           label: "UP主合集",
           name,
           tracks,
+          source: {
+            type: "season",
+            key: `season:${mid || "0"}:${sid}`,
+            mid: String(mid || ""),
+            seasonId: String(sid),
+            fid: "",
+            bvid: "",
+            url: `https://space.bilibili.com/${mid}/lists/${sid}?type=season`,
+            ownerName,
+            label: "UP主合集",
+          },
         },
       ],
     };
+  }
+
+  /**
+   * 根据已绑定的 source 描述直接拉取最新远端合集列表（严格保持 B 站顺序）
+   */
+  async function fetchCollectionBySource(source) {
+    if (!source || typeof source !== "object") {
+      throw new Error("缺少合集来源信息");
+    }
+    if (source.type === "season") {
+      if (source.mid && source.seasonId) {
+        const res = await fetchSpaceSeason(source.mid, source.seasonId);
+        if (res?.collections?.[0]?.tracks?.length) return res.collections[0];
+      }
+      if (source.bvid) {
+        const res = await fetchVideoCollections(source.bvid);
+        const found = (res?.collections || []).find((c) => c.type === "season");
+        if (found) return found;
+      }
+      throw new Error("无法获取 UP 主合集更新（缺少 mid/seasonId 或合集已移除）");
+    }
+    if (source.type === "fav") {
+      if (!source.fid) throw new Error("缺少收藏夹 ID");
+      const res = await fetchFavList(source.fid);
+      if (res?.collections?.[0]) return res.collections[0];
+      throw new Error("无法读取该收藏夹");
+    }
+    if (source.type === "pages") {
+      if (!source.bvid) throw new Error("缺少多P视频 BV 号");
+      const res = await fetchVideoCollections(source.bvid);
+      const found = (res?.collections || []).find((c) => c.type === "pages");
+      if (found) return found;
+      throw new Error("无法获取视频分P列表");
+    }
+    if (source.type === "toview") {
+      const res = await fetchWatchLater();
+      if (res?.collections?.[0]) return res.collections[0];
+      throw new Error("无法读取稍后再看");
+    }
+    throw new Error(`不支持的合集类型: ${source.type}`);
   }
 
   /**
@@ -1060,13 +1214,15 @@
     try {
       const data = await chrome.storage.local.get("bm_store_v2");
       const rawPlaylists = data?.bm_store_v2?.playlists;
-      const playlists =
-        Array.isArray(rawPlaylists) && rawPlaylists.length
-          ? rawPlaylists.map((p) => ({
-              id: String(p.id),
-              name: String(p.name || "未命名歌单"),
-            }))
-          : [{ id: "pl_default", name: "默认歌单" }];
+      const customRaw = Array.isArray(rawPlaylists)
+        ? rawPlaylists.filter((p) => p && p.kind !== "collection")
+        : [];
+      const playlists = customRaw.length
+        ? customRaw.map((p) => ({
+            id: String(p.id),
+            name: String(p.name || "未命名歌单"),
+          }))
+        : [{ id: "pl_default", name: "默认歌单" }];
 
       const sig = playlists.map((p) => `${p.id}:${p.name}`).join("|");
       if (!force && sig === lastMenuSignature) return;
@@ -1103,10 +1259,15 @@
       }
       createItem({
         id: "loop_import_link",
-        title: "⬇ 在 LOOP 中导入合集 / 分P",
+        title: "⬇ 在 LOOP 中导入 / 订阅合集",
         contexts: ["link"],
         documentUrlPatterns: ["https://*.bilibili.com/*"],
-        targetUrlPatterns: ["*://*.bilibili.com/video/*"],
+        targetUrlPatterns: [
+          "*://*.bilibili.com/video/*",
+          "*://space.bilibili.com/*/lists/*",
+          "*://space.bilibili.com/*/favlist*",
+          "*://*.bilibili.com/medialist/*",
+        ],
       });
 
       createItem({
@@ -1206,6 +1367,7 @@
           playlists: [
             {
               id: "pl_default",
+              kind: "custom",
               name: "默认歌单",
               trackIds: [],
               createdAt: ts,
@@ -1252,8 +1414,10 @@
       };
 
       const desiredPlId = targetPlaylistId || store.memory?.activePlaylistId;
+      const customPlaylists = store.playlists.filter((pl) => pl.kind !== "collection");
       const targetPl =
-        store.playlists.find((pl) => pl.id === desiredPlId) ||
+        customPlaylists.find((pl) => pl.id === desiredPlId) ||
+        customPlaylists[0] ||
         store.playlists[0];
       const alreadyIn = targetPl.trackIds.includes(trackId);
       if (!alreadyIn) {
@@ -1583,6 +1747,225 @@
     return data;
   }
 
+  const SYNC_ALARM_NAME = "loop_collection_auto_sync";
+  let bgSyncRunning = false;
+
+  async function ensureSyncAlarm() {
+    if (!chrome.alarms?.create) return;
+    try {
+      const data = await chrome.storage.local.get("bm_store_v2");
+      const ss = data?.bm_store_v2?.memory?.syncSettings || {};
+      const enabled = ss.enabled !== undefined ? Boolean(ss.enabled) : true;
+      const interval = Number.isFinite(Number(ss.intervalMinutes)) ? Number(ss.intervalMinutes) : 60;
+
+      if (!enabled || interval <= 0) {
+        await chrome.alarms.clear(SYNC_ALARM_NAME);
+        return;
+      }
+
+      const existing = await chrome.alarms.get(SYNC_ALARM_NAME);
+      if (existing && existing.periodInMinutes === interval) return;
+
+      await chrome.alarms.create(SYNC_ALARM_NAME, {
+        delayInMinutes: Math.min(interval, 10),
+        periodInMinutes: interval,
+      });
+    } catch (err) {
+      console.warn("[LOOP] Failed to schedule sync alarm:", err);
+    }
+  }
+
+  function bgNormalizeTrackId(rawUrl) {
+    try {
+      const u = new URL(rawUrl || "");
+      const pParam = Number.parseInt(u.searchParams.get("p") || "1", 10);
+      const p = Number.isFinite(pParam) && pParam > 0 ? pParam : 1;
+      const bvMatch = u.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/i);
+      if (bvMatch) {
+        const bvid = bvMatch[1];
+        return {
+          id: `${bvid}_p${p}`,
+          bvid,
+          p,
+          url: p > 1
+            ? `https://www.bilibili.com/video/${bvid}/?p=${p}`
+            : `https://www.bilibili.com/video/${bvid}/`,
+        };
+      }
+      return { id: String(rawUrl || ""), bvid: "", p: 1, url: String(rawUrl || "") };
+    } catch {
+      return { id: String(rawUrl || ""), bvid: "", p: 1, url: String(rawUrl || "") };
+    }
+  }
+
+  function delayMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * 后台串行同步收藏合集：
+   * - 严格按 B 站原顺序写入 trackIds（临时失效曲目保留在末尾以防误删）
+   * - 每次写入前重新读取最新 bm_store_v2，避免覆盖播放器当前的进度或歌词编辑
+   * - 遇到风控错误（412 / -352 / -403）立即中止本轮
+   */
+  async function runBackgroundCollectionSync({ force = false, targetId = "" } = {}) {
+    if (bgSyncRunning) {
+      return { skipped: true, reason: "busy", totalAdded: 0, syncedCount: 0, errorCount: 0 };
+    }
+    bgSyncRunning = true;
+    let totalAdded = 0;
+    let syncedCount = 0;
+    let errorCount = 0;
+    const results = [];
+
+    try {
+      const initial = await chrome.storage.local.get("bm_store_v2");
+      const initStore = initial?.bm_store_v2;
+      if (!initStore || !Array.isArray(initStore.playlists)) {
+        return { skipped: false, totalAdded: 0, syncedCount: 0, errorCount: 0, results };
+      }
+
+      const ss = initStore.memory?.syncSettings || {};
+      if (!force && ss.enabled === false) {
+        return { skipped: true, reason: "disabled", totalAdded: 0, syncedCount: 0, errorCount: 0 };
+      }
+
+      const candidates = initStore.playlists.filter((p) => {
+        if (!p || p.kind !== "collection" || !p.source?.key) return false;
+        if (targetId && p.id !== targetId) return false;
+        if (!force && p.sync?.autoSync === false) return false;
+        return true;
+      });
+
+      for (let i = 0; i < candidates.length; i++) {
+        const colMeta = candidates[i];
+        if (i > 0) await delayMs(900);
+
+        try {
+          const remoteCol = await fetchCollectionBySource(colMeta.source);
+          const remoteTracks = Array.isArray(remoteCol?.tracks) ? remoteCol.tracks : [];
+          if (!remoteTracks.length) {
+            throw new Error("远端合集暂未返回任何有效曲目");
+          }
+
+          // 写入前重新读取最新存储，防止覆盖播放器并发写入
+          const freshData = await chrome.storage.local.get("bm_store_v2");
+          const store = freshData?.bm_store_v2;
+          if (!store || !Array.isArray(store.playlists)) continue;
+          const pl = store.playlists.find((p) => p.id === colMeta.id);
+          if (!pl) continue;
+
+          if (!store.tracks || typeof store.tracks !== "object") store.tracks = {};
+          const ts = Date.now();
+          const prevIds = Array.isArray(pl.trackIds) ? pl.trackIds : [];
+          const prevSet = new Set(prevIds);
+          const remoteIds = [];
+          const remoteSet = new Set();
+
+          for (const meta of remoteTracks) {
+            if (!meta || !meta.url) continue;
+            const parsed = bgNormalizeTrackId(meta.url);
+            if (!parsed.id || remoteSet.has(parsed.id)) continue;
+            remoteSet.add(parsed.id);
+            remoteIds.push(parsed.id);
+
+            const existing = store.tracks[parsed.id];
+            store.tracks[parsed.id] = {
+              id: parsed.id,
+              bvid: meta.bvid || parsed.bvid,
+              p: Number.isFinite(meta.p) ? meta.p : parsed.p,
+              url: parsed.url || meta.url,
+              title: meta.title || existing?.title || "未知视频",
+              customTitle: existing?.customTitle || "",
+              author: meta.author || existing?.author || "Bilibili 创作者",
+              cover: meta.cover || existing?.cover || "",
+              duration:
+                Number.isFinite(meta.duration) && meta.duration > 0
+                  ? meta.duration
+                  : existing?.duration || 0,
+              addedAt: existing?.addedAt || ts,
+              playCount: existing?.playCount || 0,
+              lastPlayedAt: existing?.lastPlayedAt || 0,
+              lyrics: existing?.lyrics || "",
+              lyricOffset: Number.isFinite(existing?.lyricOffset) ? existing.lyricOffset : 0,
+              isHiRes: Boolean(existing?.isHiRes),
+            };
+          }
+
+          const addedCount = remoteIds.filter((id) => !prevSet.has(id)).length;
+          const localOnlyIds = prevIds.filter((id) => store.tracks[id] && !remoteSet.has(id));
+          const nextTrackIds = [...remoteIds, ...localOnlyIds];
+          const orderChanged =
+            nextTrackIds.length !== prevIds.length ||
+            nextTrackIds.some((id, idx) => id !== prevIds[idx]);
+
+          pl.trackIds = nextTrackIds;
+          if (addedCount > 0 || orderChanged) pl.updatedAt = ts;
+          if (remoteCol.source) {
+            pl.source = { ...pl.source, ...remoteCol.source };
+          }
+          pl.sync = {
+            ...(pl.sync || {}),
+            autoSync: pl.sync?.autoSync !== undefined ? Boolean(pl.sync.autoSync) : true,
+            lastSyncedAt: ts,
+            lastStatus: "ok",
+            lastError: "",
+            remoteTotal: remoteIds.length,
+            lastAddedCount: (Number(pl.sync?.lastAddedCount) || 0) + addedCount,
+          };
+
+          await chrome.storage.local.set({
+            bm_store_v2: store,
+            bm_last_writer: `bgsync_${ts}`,
+          });
+
+          totalAdded += addedCount;
+          syncedCount += 1;
+          results.push({ id: pl.id, name: pl.name, ok: true, addedCount, total: remoteIds.length });
+        } catch (err) {
+          errorCount += 1;
+          const errMsg = err?.message || "同步失败";
+          results.push({ id: colMeta.id, name: colMeta.name, ok: false, error: errMsg });
+
+          const freshData = await chrome.storage.local.get("bm_store_v2");
+          const store = freshData?.bm_store_v2;
+          const pl = store?.playlists?.find((p) => p.id === colMeta.id);
+          if (pl) {
+            const ts = Date.now();
+            pl.sync = {
+              ...(pl.sync || {}),
+              autoSync: pl.sync?.autoSync !== undefined ? Boolean(pl.sync.autoSync) : true,
+              lastStatus: "error",
+              lastError: errMsg,
+            };
+            await chrome.storage.local.set({
+              bm_store_v2: store,
+              bm_last_writer: `bgsync_${ts}`,
+            });
+          }
+
+          if (isRiskControlError(err)) {
+            break;
+          }
+        }
+      }
+
+      if (totalAdded > 0) {
+        flashActionBadge(`+${totalAdded}`, "#a8e600");
+      }
+
+      return { skipped: false, totalAdded, syncedCount, errorCount, results };
+    } finally {
+      bgSyncRunning = false;
+    }
+  }
+
+  chrome.alarms?.onAlarm.addListener((alarm) => {
+    if (alarm?.name === SYNC_ALARM_NAME) {
+      runBackgroundCollectionSync({ force: false });
+    }
+  });
+
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type === "BILIMUSIC_API_LYRIC_SEARCH") {
       searchLyricsMultiSource(msg.payload || {})
@@ -1651,6 +2034,41 @@
       fetchFavList(msg.payload?.fid)
         .then((data) => reply({ ok: true, data }))
         .catch((err) => reply({ ok: false, error: err?.message || "拉取收藏夹内容失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_MY_COLLECTED_SEASONS") {
+      fetchMyCollectedSeasons()
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "获取收藏的合集失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_FETCH_SEASON") {
+      fetchSpaceSeason(msg.payload?.mid, msg.payload?.seasonId)
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "拉取合集内容失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_SYNC_COLLECTION") {
+      fetchCollectionBySource(msg.payload?.source)
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "同步合集失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_RUN_BG_SYNC") {
+      runBackgroundCollectionSync(msg.payload || {})
+        .then((data) => reply({ ok: true, data }))
+        .catch((err) => reply({ ok: false, error: err?.message || "后台同步失败" }));
+      return true;
+    }
+
+    if (msg?.type === "BILIMUSIC_API_RESCHEDULE_SYNC_ALARM") {
+      ensureSyncAlarm()
+        .then(() => reply({ ok: true }))
+        .catch((err) => reply({ ok: false, error: err?.message || "更新定时任务失败" }));
       return true;
     }
 

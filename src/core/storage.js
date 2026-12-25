@@ -73,6 +73,67 @@
     }
   }
 
+  function buildCollectionSourceKey(src) {
+    if (!src || typeof src !== "object") return "";
+    const type = String(src.type || "").trim();
+    if (type === "season" && src.seasonId) {
+      return `season:${src.mid || "0"}:${src.seasonId}`;
+    }
+    if (type === "fav" && src.fid) {
+      return `fav:${src.fid}`;
+    }
+    if (type === "pages" && src.bvid) {
+      return `pages:${src.bvid}`;
+    }
+    if (type === "toview") {
+      return "toview:self";
+    }
+    return src.key ? String(src.key) : "";
+  }
+
+  function sanitizeSource(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const validTypes = new Set(["season", "fav", "pages", "toview"]);
+    const type = validTypes.has(raw.type) ? raw.type : "";
+    if (!type) return null;
+    const clean = {
+      type,
+      mid: raw.mid ? String(raw.mid) : "",
+      seasonId: raw.seasonId ? String(raw.seasonId) : "",
+      fid: raw.fid ? String(raw.fid) : "",
+      bvid: raw.bvid ? String(raw.bvid) : "",
+      url: raw.url ? String(raw.url) : "",
+      ownerName: raw.ownerName ? String(raw.ownerName) : "",
+      label: raw.label ? String(raw.label) : "",
+      key: "",
+    };
+    clean.key = raw.key ? String(raw.key) : buildCollectionSourceKey(clean);
+    return clean.key ? clean : null;
+  }
+
+  function sanitizeSync(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const validStatuses = new Set(["idle", "syncing", "ok", "error"]);
+    return {
+      autoSync: src.autoSync !== undefined ? Boolean(src.autoSync) : true,
+      lastSyncedAt: Number.isFinite(src.lastSyncedAt) ? src.lastSyncedAt : 0,
+      lastStatus: validStatuses.has(src.lastStatus) ? src.lastStatus : "idle",
+      lastError: src.lastError ? String(src.lastError) : "",
+      lastAddedCount:
+        Number.isFinite(src.lastAddedCount) && src.lastAddedCount > 0
+          ? Math.floor(src.lastAddedCount)
+          : 0,
+      remoteTotal:
+        Number.isFinite(src.remoteTotal) && src.remoteTotal >= 0
+          ? Math.floor(src.remoteTotal)
+          : 0,
+    };
+  }
+
+  function isCollection(pl) {
+    return Boolean(pl && pl.kind === "collection" && pl.source?.key);
+  }
+
   function createDefaultStore() {
     const ts = now();
     return {
@@ -81,6 +142,7 @@
       playlists: [
         {
           id: DEFAULT_PLAYLIST_ID,
+          kind: "custom",
           name: "默认歌单",
           trackIds: [],
           createdAt: ts,
@@ -92,6 +154,7 @@
         musicModeEnabled: false,
         activeTab: "home",
         activePlaylistId: DEFAULT_PLAYLIST_ID,
+        targetPlaylistId: DEFAULT_PLAYLIST_ID,
         theme: "dark", // dark | light
         windowMode: "popup", // popup | tab
         preferQuality: "auto", // auto | 30280 | 30232 | 30216
@@ -103,6 +166,10 @@
         lastPlaylistId: DEFAULT_PLAYLIST_ID,
         positions: {},
         searchHistory: [],
+        syncSettings: {
+          enabled: true,
+          intervalMinutes: 60, // 0 = manual only, 30 | 60 | 180 | 360
+        },
         lyricStyle: {
           fontSize: 18,
           fontFamily: "serif", // serif | sans | kai | round
@@ -166,17 +233,25 @@
             validIds.push(tid);
           }
         }
-        playlists.push({
+        const source = pl.kind === "collection" ? sanitizeSource(pl.source) : null;
+        const kind = source ? "collection" : "custom";
+        const entry = {
           id: String(pl.id),
-          name: String(pl.name || "未命名歌单"),
+          kind,
+          name: String(pl.name || (kind === "collection" ? "未命名合集" : "未命名歌单")),
           trackIds: validIds,
           createdAt: Number.isFinite(pl.createdAt) ? pl.createdAt : now(),
           updatedAt: Number.isFinite(pl.updatedAt) ? pl.updatedAt : now(),
-        });
+        };
+        if (kind === "collection") {
+          entry.source = source;
+          entry.sync = sanitizeSync(pl.sync);
+        }
+        playlists.push(entry);
       }
     }
-    if (!playlists.length) {
-      playlists = base.playlists;
+    if (!playlists.some((p) => p.kind !== "collection")) {
+      playlists.unshift(base.playlists[0]);
     }
 
     const history = [];
@@ -196,6 +271,12 @@
     const activePlaylistId = playlists.some((p) => p.id === rawMem.activePlaylistId)
       ? rawMem.activePlaylistId
       : playlists[0].id;
+    const customPlaylists = playlists.filter((p) => !isCollection(p));
+    const targetPlaylistId = customPlaylists.some((p) => p.id === rawMem.targetPlaylistId)
+      ? rawMem.targetPlaylistId
+      : customPlaylists.some((p) => p.id === activePlaylistId)
+        ? activePlaylistId
+        : customPlaylists[0]?.id || playlists[0].id;
     const lastPlaylistId = playlists.some((p) => p.id === rawMem.lastPlaylistId)
       ? rawMem.lastPlaylistId
       : playlists[0].id;
@@ -224,6 +305,7 @@
         musicModeEnabled: Boolean(rawMem.musicModeEnabled),
         activeTab: validTabs.has(rawMem.activeTab) ? rawMem.activeTab : "home",
         activePlaylistId,
+        targetPlaylistId,
         theme: rawMem.theme === "light" ? "light" : "dark",
         windowMode: rawMem.windowMode === "tab" ? "tab" : "popup",
         preferQuality: ["auto", "30280", "30232", "30216"].includes(String(rawMem.preferQuality))
@@ -243,6 +325,15 @@
         searchHistory: Array.isArray(rawMem.searchHistory)
           ? rawMem.searchHistory.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 12)
           : [],
+        syncSettings: (() => {
+          const ss = rawMem.syncSettings && typeof rawMem.syncSettings === "object" ? rawMem.syncSettings : {};
+          const rawInterval = Number(ss.intervalMinutes);
+          const validIntervals = new Set([0, 30, 60, 180, 360]);
+          return {
+            enabled: ss.enabled !== undefined ? Boolean(ss.enabled) : true,
+            intervalMinutes: validIntervals.has(rawInterval) ? rawInterval : 60,
+          };
+        })(),
         lyricStyle: {
           fontSize:
             Number.isFinite(rawMem.lyricStyle?.fontSize) &&
@@ -394,12 +485,39 @@
     );
   }
 
+  function getCustomPlaylists(store) {
+    return (store?.playlists || []).filter((p) => p.kind !== "collection");
+  }
+
+  function getCollections(store) {
+    return (store?.playlists || []).filter((p) => p.kind === "collection" && p.source?.key);
+  }
+
+  function getDefaultCustomPlaylistId(store, preferredId = "") {
+    const customPls = getCustomPlaylists(store);
+    if (!customPls.length) return store?.playlists?.[0]?.id || DEFAULT_PLAYLIST_ID;
+    if (preferredId && customPls.some((p) => p.id === preferredId)) return preferredId;
+    const activeId = store?.memory?.activePlaylistId;
+    if (activeId && customPls.some((p) => p.id === activeId)) return activeId;
+    return customPls[0].id;
+  }
+
+  function findCollectionBySourceKey(store, sourceKey) {
+    if (!sourceKey) return null;
+    return (
+      (store?.playlists || []).find(
+        (p) => p.kind === "collection" && p.source?.key === sourceKey
+      ) || null
+    );
+  }
+
   function createPlaylist(store, name) {
     const trimmed = String(name || "").trim();
     if (!trimmed) return null;
     const ts = now();
     const pl = {
       id: genId("pl"),
+      kind: "custom",
       name: trimmed.slice(0, 40),
       trackIds: [],
       createdAt: ts,
@@ -407,6 +525,115 @@
     };
     store.playlists.push(pl);
     return pl;
+  }
+
+  function createCollection(store, name, rawSource, syncOverrides = {}) {
+    const source = sanitizeSource(rawSource);
+    if (!source) return null;
+    const existing = findCollectionBySourceKey(store, source.key);
+    if (existing) {
+      existing.source = { ...existing.source, ...source };
+      existing.sync = sanitizeSync({ ...existing.sync, ...syncOverrides });
+      return existing;
+    }
+    const trimmed = String(name || source.label || "订阅合集").trim();
+    const ts = now();
+    const col = {
+      id: genId("col"),
+      kind: "collection",
+      name: trimmed.slice(0, 40),
+      trackIds: [],
+      source,
+      sync: sanitizeSync({
+        autoSync: true,
+        lastSyncedAt: ts,
+        lastStatus: "ok",
+        lastError: "",
+        lastAddedCount: 0,
+        remoteTotal: 0,
+        ...syncOverrides,
+      }),
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    store.playlists.push(col);
+    return col;
+  }
+
+  /**
+   * 将远端合集曲目按 B 站原顺序同步到本地合集。
+   * - 保留所有既有曲目的本地元数据（歌词、自定义标题、偏移、播放进度等）。
+   * - 若远端临时缺少某些本地已有曲目（审核/风控波动），默认追加在末尾保留，避免误删。
+   */
+  function syncCollectionTracks(store, playlistId, remoteMetas, options = {}) {
+    const pl = (store?.playlists || []).find((p) => p.id === playlistId);
+    if (!pl || !Array.isArray(remoteMetas)) {
+      return { addedCount: 0, addedTrackIds: [], skippedCount: 0, removedCount: 0, playlist: null };
+    }
+    const {
+      replaceMissing = false,
+      accumulateBadge = true,
+      markSynced = true,
+    } = options;
+
+    const prevIds = Array.isArray(pl.trackIds) ? pl.trackIds : [];
+    const prevSet = new Set(prevIds);
+    const remoteIds = [];
+    const remoteSet = new Set();
+
+    for (const meta of remoteMetas) {
+      if (!meta || !meta.url) continue;
+      const track = upsertTrack(store, meta);
+      if (!remoteSet.has(track.id)) {
+        remoteSet.add(track.id);
+        remoteIds.push(track.id);
+      }
+    }
+
+    const addedTrackIds = remoteIds.filter((id) => !prevSet.has(id));
+    const skippedCount = remoteIds.length - addedTrackIds.length;
+    const localOnlyIds = prevIds.filter((id) => store.tracks[id] && !remoteSet.has(id));
+    const nextTrackIds = replaceMissing ? remoteIds : [...remoteIds, ...localOnlyIds];
+    const removedCount = replaceMissing ? localOnlyIds.length : 0;
+
+    const orderChanged =
+      nextTrackIds.length !== prevIds.length ||
+      nextTrackIds.some((id, idx) => id !== prevIds[idx]);
+
+    const ts = now();
+    pl.trackIds = nextTrackIds;
+    if (addedTrackIds.length > 0 || orderChanged) {
+      pl.updatedAt = ts;
+    }
+
+    if (pl.kind === "collection" && markSynced) {
+      pl.sync = sanitizeSync({
+        ...pl.sync,
+        lastSyncedAt: ts,
+        lastStatus: "ok",
+        lastError: "",
+        remoteTotal: remoteIds.length,
+        lastAddedCount: accumulateBadge
+          ? (pl.sync?.lastAddedCount || 0) + addedTrackIds.length
+          : addedTrackIds.length,
+      });
+    }
+
+    return {
+      addedCount: addedTrackIds.length,
+      addedTrackIds,
+      skippedCount,
+      removedCount,
+      playlist: pl,
+    };
+  }
+
+  function markCollectionSeen(store, playlistId) {
+    const pl = (store?.playlists || []).find((p) => p.id === playlistId);
+    if (!pl || pl.kind !== "collection" || !pl.sync) return false;
+    if ((pl.sync.lastAddedCount || 0) <= 0) return false;
+    pl.sync.lastAddedCount = 0;
+    return true;
   }
 
   function renamePlaylist(store, playlistId, newName) {
@@ -419,15 +646,19 @@
   }
 
   function deletePlaylist(store, playlistId) {
-    if (store.playlists.length <= 1) return false;
     const idx = store.playlists.findIndex((p) => p.id === playlistId);
     if (idx === -1) return false;
-    store.playlists.splice(idx, 1);
-    if (store.memory.activePlaylistId === playlistId) {
-      store.memory.activePlaylistId = store.playlists[0].id;
+    const target = store.playlists[idx];
+    if (target.kind !== "collection" && getCustomPlaylists(store).length <= 1) {
+      return false;
     }
-    if (store.memory.lastPlaylistId === playlistId) {
-      store.memory.lastPlaylistId = store.playlists[0].id;
+    store.playlists.splice(idx, 1);
+    const fallback = getCustomPlaylists(store)[0] || store.playlists[0];
+    if (fallback && store.memory.activePlaylistId === playlistId) {
+      store.memory.activePlaylistId = fallback.id;
+    }
+    if (fallback && store.memory.lastPlaylistId === playlistId) {
+      store.memory.lastPlaylistId = fallback.id;
     }
     return true;
   }
@@ -591,6 +822,13 @@
     return ids;
   }
 
+  function getTrackCustomPlaylistIds(store, trackId) {
+    if (!store || !trackId) return [];
+    return getCustomPlaylists(store)
+      .filter((pl) => pl.trackIds.includes(trackId))
+      .map((pl) => pl.id);
+  }
+
   function exportStoreJson(store) {
     return JSON.stringify(
       {
@@ -632,18 +870,24 @@
     }
 
     for (const pl of importedStore.playlists) {
-      const existing = merged.playlists.find((p) => p.name === pl.name);
+      const isCol = pl.kind === "collection" && pl.source?.key;
+      const existing = isCol
+        ? merged.playlists.find((p) => p.kind === "collection" && p.source?.key === pl.source.key)
+        : merged.playlists.find((p) => p.kind !== "collection" && p.name === pl.name);
       if (existing) {
         for (const tid of pl.trackIds) {
           if (merged.tracks[tid] && !existing.trackIds.includes(tid)) {
             existing.trackIds.push(tid);
           }
         }
+        if (isCol && pl.sync) {
+          existing.sync = sanitizeSync({ ...existing.sync, ...pl.sync });
+        }
         existing.updatedAt = now();
       } else {
         merged.playlists.push({
           ...pl,
-          id: merged.playlists.some((p) => p.id === pl.id) ? genId("pl") : pl.id,
+          id: merged.playlists.some((p) => p.id === pl.id) ? genId(isCol ? "col" : "pl") : pl.id,
           trackIds: pl.trackIds.filter((tid) => Boolean(merged.tracks[tid])),
         });
       }
@@ -661,7 +905,17 @@
     saveStore,
     upsertTrack,
     getPlaylist,
+    isCollection,
+    getCustomPlaylists,
+    getCollections,
+    getDefaultCustomPlaylistId,
+    getTrackCustomPlaylistIds,
+    buildCollectionSourceKey,
+    findCollectionBySourceKey,
     createPlaylist,
+    createCollection,
+    syncCollectionTracks,
+    markCollectionSeen,
     renamePlaylist,
     deletePlaylist,
     addTrackToPlaylist,

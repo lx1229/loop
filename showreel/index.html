@@ -1,0 +1,1107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>LOOP 音乐播放器 · 知识大赏</title>
+<style>
+  html, body { margin: 0; background: #0D0F13; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script type="module" src="./preview.js"></script>
+<script type="module">
+import { DUR, BPM, BEAT, BAR, SHOTS, CUES, b, bar } from './timeline.js';
+import {
+  TAU, clamp, lerp, seg, win, ease, snap, glide, whip,
+  spring, springTo, stagger, pulse, shake, stageSize, setupCanvas, camera
+} from './motion.js';
+import { CUSTOM_ASSETS } from './custom-assets.js';
+
+const { W, H } = stageSize();
+const ctx = setupCanvas(document.getElementById('c'), W, H);
+const U = Math.min(W, H) / 1080;
+
+const SANS = '"PingFang SC", "Hiragino Sans GB", "SF Pro Display", "Microsoft YaHei", sans-serif';
+const MONO = '"SF Mono", "Menlo", "JetBrains Mono", monospace';
+
+// Brand & Hybrid Palette (Direction A Primary + Direction C Blueprint for Acoustic & Install)
+const COL = {
+  bgDark: '#0D0F13',
+  bgCard: 'rgba(255,255,255,0.038)',
+  bgBlue: '#091119',
+  lime: '#C7F36B',
+  gold: '#F5C451',
+  cyan: '#7CC8FF',
+  white: '#F5F7FA',
+  muted: '#8E9AA8',
+  border: 'rgba(255,255,255,0.11)',
+  blueLine: 'rgba(124,200,255,0.28)',
+};
+
+function loadImg(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = async () => { try { await img.decode(); } catch {} resolve(img); };
+    img.onerror = () => reject(new Error('Failed to load ' + src));
+    img.src = src;
+  });
+}
+
+async function loadOptionalImg(src) {
+  if (!src) return null;
+  try { return await loadImg(src); } catch { return null; }
+}
+
+const imgs = {};
+[
+  imgs.index, imgs.search, imgs.list, imgs.lyric,
+  imgs.icon, imgs.logo,
+  imgs.customInstall, imgs.customAudioFx, imgs.customContextMenu,
+] = await Promise.all([
+  loadImg('./assets/screenshots/index.png'),
+  loadImg('./assets/screenshots/search.png'),
+  loadImg('./assets/screenshots/list.png'),
+  loadImg('./assets/screenshots/lyric.png'),
+  loadImg('./assets/brand/icon128.png'),
+  loadImg('./assets/brand/loop.png'),
+  loadOptionalImg(CUSTOM_ASSETS.install),
+  loadOptionalImg(CUSTOM_ASSETS.audiofx),
+  loadOptionalImg(CUSTOM_ASSETS.contextMenu),
+]);
+
+// Helpers
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, Math.max(0.01, w), Math.max(0.01, h), r);
+}
+
+function drawPill(x, y, text, { bg, border, color, fontSize = 16, padX = 18, h = 38 } = {}) {
+  ctx.save();
+  ctx.font = `700 ${fontSize * U}px ${MONO}`;
+  const tw = ctx.measureText(text).width;
+  const pw = tw + padX * 2 * U;
+  rr(x, y, pw, h * U, (h / 2) * U);
+  ctx.fillStyle = bg || 'rgba(199,243,107,0.12)';
+  ctx.fill();
+  if (border) {
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.4 * U;
+    ctx.stroke();
+  }
+  ctx.fillStyle = color || COL.lime;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(text, x + padX * U, y + (h / 2) * U + 1 * U);
+  ctx.restore();
+  return pw;
+}
+
+function drawMaskedLine(text, x, y, font, color, k, dir = 1) {
+  ctx.save();
+  ctx.font = font;
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+  const m = ctx.measureText(text);
+  const asc = m.actualBoundingBoxAscent || 60 * U;
+  const desc = m.actualBoundingBoxDescent || 16 * U;
+  const pad = 12 * U;
+  ctx.beginPath();
+  ctx.rect(x - pad, y - asc - pad, m.width + pad * 2, asc + desc + pad * 2);
+  ctx.clip();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = clamp(k * 1.4);
+  ctx.fillText(text, x, y + (1 - k) * (asc + 28 * U) * dir);
+  ctx.restore();
+}
+
+function drawScreenshotCard(img, x, y, w, h, { radius = 18, border = 'rgba(255,255,255,0.15)', rim = null, shadow = true, zoom = 1 } = {}) {
+  const r = radius * U;
+  if (rim) {
+    ctx.save();
+    rr(x - 2 * U, y - 2 * U, w + 4 * U, h + 4 * U, r + 2 * U);
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 2.4 * U;
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.save();
+  if (shadow) {
+    ctx.shadowColor = 'rgba(0,0,0,0.58)';
+    ctx.shadowBlur = 46 * U;
+    ctx.shadowOffsetY = 20 * U;
+  }
+  rr(x, y, w, h, r);
+  ctx.fillStyle = '#0c0e12';
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  rr(x, y, w, h, r);
+  ctx.clip();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  // cover-fit with optional subtle zoom
+  const ir = img.width / img.height;
+  const br = w / h;
+  let dw = w, dh = h;
+  if (ir > br) { dh = h * zoom; dw = dh * ir; }
+  else { dw = w * zoom; dh = dw / ir; }
+  const dx = x + (w - dw) / 2;
+  const dy = y + (h - dh) / 2;
+  ctx.drawImage(img, dx, dy, dw, dh);
+  ctx.restore();
+
+  if (border) {
+    ctx.save();
+    rr(x, y, w, h, r);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.5 * U;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawDarkStage(t, spotX, spotY, spotColor = 'rgba(199,243,107,0.14)', radius = 780) {
+  ctx.fillStyle = COL.bgDark;
+  ctx.fillRect(0, 0, W, H);
+  const g = ctx.createRadialGradient(spotX, spotY, 16 * U, spotX, spotY, radius * U);
+  g.addColorStop(0, spotColor);
+  g.addColorStop(0.55, spotColor.replace(/[\d.]+\)$/, '0.03)'));
+  g.addColorStop(1, 'rgba(13,15,19,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawBlueprintStage(t, headerLeft, headerRight, revealK = 1) {
+  ctx.fillStyle = COL.bgBlue;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle coordinate grid
+  const step = 48 * U;
+  ctx.save();
+  ctx.globalAlpha = 0.065 * revealK;
+  ctx.strokeStyle = COL.cyan;
+  ctx.lineWidth = 1 * U;
+  for (let x = 0; x <= W; x += step) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y <= H; y += step) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  ctx.restore();
+
+  // Technical outer frame
+  const pad = 42 * U;
+  ctx.save();
+  ctx.globalAlpha = revealK;
+  ctx.strokeStyle = COL.blueLine;
+  ctx.lineWidth = 1.5 * U;
+  ctx.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
+
+  // Header strip
+  ctx.fillStyle = 'rgba(199,243,107,0.08)';
+  ctx.fillRect(pad, pad, W - pad * 2, 48 * U);
+  ctx.beginPath(); ctx.moveTo(pad, pad + 48 * U); ctx.lineTo(W - pad, pad + 48 * U); ctx.stroke();
+
+  ctx.font = `700 ${16 * U}px ${MONO}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = COL.lime;
+  ctx.textAlign = 'left';
+  ctx.fillText(headerLeft, pad + 22 * U, pad + 24 * U);
+  ctx.fillStyle = COL.cyan;
+  ctx.textAlign = 'right';
+  ctx.fillText(headerRight, W - pad - 22 * U, pad + 24 * U);
+  ctx.textAlign = 'left';
+  ctx.restore();
+}
+
+function drawProgressRail(t, isBlueprint = false) {
+  const p = clamp(t / DUR);
+  const y = H - 10 * U;
+  ctx.fillStyle = isBlueprint ? 'rgba(124,200,255,0.14)' : 'rgba(255,255,255,0.08)';
+  ctx.fillRect(0, y, W, 10 * U);
+  ctx.fillStyle = isBlueprint ? COL.cyan : COL.lime;
+  ctx.fillRect(0, y, W * p, 10 * U);
+}
+
+// =========================================================================
+// SHOT 1 (0–4s): HOOK — LOOP 亮相 & 定位 (Direction A)
+// =========================================================================
+function drawShotHook(t) {
+  const lt = t - bar(0);
+  const spotX = lerp(W * 0.5, W * 0.56, ease.inOutSine(seg(lt, 0, 4)));
+  drawDarkStage(t, spotX, H * 0.42, 'rgba(199,243,107,0.16)', 760);
+
+  // Beat pulse rings behind logo
+  const p1 = spring(lt - b(0.5), { freq: 2.0, damp: 0.72 });
+  const ringR = lerp(40 * U, 240 * U, p1);
+  ctx.save();
+  ctx.strokeStyle = `rgba(199,243,107,${0.25 * (1 - seg(lt, 0.25, 2.2))})`;
+  ctx.lineWidth = 2 * U;
+  ctx.beginPath(); ctx.arc(W / 2, H * 0.34, Math.max(1, ringR), 0, TAU); ctx.stroke();
+  ctx.restore();
+
+  // Icon + Wordmark lockup
+  const iconK = spring(lt - b(0.4), { freq: 2.6, damp: 0.72 });
+  const iconSize = 112 * U * iconK;
+  if (iconSize > 1) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(199,243,107,0.35)';
+    ctx.shadowBlur = 32 * U;
+    ctx.drawImage(imgs.icon, W / 2 - 210 * U - iconSize / 2, H * 0.34 - iconSize / 2, iconSize, iconSize);
+    ctx.restore();
+  }
+
+  // White wordmark clipped wipe
+  const logoK = glide(seg(lt, b(1.0), b(2.4)));
+  const lw = 280 * U, lh = lw * (imgs.logo.height / imgs.logo.width);
+  const lx = W / 2 - 118 * U, ly = H * 0.34 - lh / 2;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(lx, ly - 10 * U, lw * logoK, lh + 20 * U); ctx.clip();
+  ctx.drawImage(imgs.logo, lx, ly, lw, lh);
+  ctx.restore();
+
+  // Hero Headline
+  const h1K = glide(seg(lt, b(1.8), b(3.4)));
+  const h2K = glide(seg(lt, b(2.4), b(4.0)));
+  ctx.save();
+  ctx.font = `800 ${72 * U}px ${SANS}`;
+  const t1 = '把 B 站变成你的';
+  const t2 = '独立无损桌面音乐播放器';
+  const w1 = ctx.measureText(t1).width;
+  const w2 = ctx.measureText(t2).width;
+  drawMaskedLine(t1, W / 2 - w1 / 2, H * 0.56, `800 ${72 * U}px ${SANS}`, COL.white, h1K);
+  drawMaskedLine(t2, W / 2 - w2 / 2, H * 0.66, `800 ${72 * U}px ${SANS}`, COL.lime, h2K);
+  ctx.restore();
+
+  // 3 Feature pills on beats 4, 5, 6
+  const pills = [
+    { text: 'CHROME / EDGE MV3 · 零构建依赖', t: b(4.0), c: COL.white, b: 'rgba(255,255,255,0.22)', bg: 'rgba(255,255,255,0.06)' },
+    { text: '★ HI-RES 无损直连', t: b(4.8), c: COL.gold, b: 'rgba(245,196,81,0.55)', bg: 'rgba(245,196,81,0.12)' },
+    { text: 'WEB AUDIO 声学引擎', t: b(5.6), c: COL.lime, b: 'rgba(199,243,107,0.55)', bg: 'rgba(199,243,107,0.12)' },
+  ];
+  ctx.font = `700 ${17 * U}px ${MONO}`;
+  const pillWidths = pills.map(p => ctx.measureText(p.text).width + 40 * U);
+  const totalPillW = pillWidths.reduce((a, v) => a + v, 0) + (pills.length - 1) * 20 * U;
+  let px = W / 2 - totalPillW / 2;
+  pills.forEach((p, idx) => {
+    const pk = spring(lt - p.t, { freq: 3.0, damp: 0.78 });
+    if (pk > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = clamp(pk);
+      const dy = (1 - pk) * 26 * U;
+      drawPill(px, H * 0.75 + dy, p.text, { bg: p.bg, border: p.b, color: p.c, fontSize: 17, padX: 20, h: 42 });
+      ctx.restore();
+    }
+    px += pillWidths[idx] + 20 * U;
+  });
+
+  // Outgoing expansion wipe into Shot 2 (last 0.45s)
+  const outK = whip(seg(lt, bar(2) - 0.45, bar(2)));
+  if (outK > 0) {
+    ctx.save();
+    ctx.strokeStyle = COL.lime;
+    ctx.lineWidth = lerp(2 * U, 8 * U, outK);
+    ctx.globalAlpha = outK;
+    const rw = lerp(320 * U, W * 1.15, outK);
+    const rh = lerp(180 * U, H * 1.15, outK);
+    rr(W / 2 - rw / 2, H / 2 - rh / 2, rw, rh, 24 * U);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// =========================================================================
+// SHOT 2 (4–10s): 独立桌面窗口全景 (index.png · Direction A)
+// =========================================================================
+function drawShotWindow(t) {
+  const lt = t - bar(2);
+  drawDarkStage(t, W * 0.68, H * 0.45, 'rgba(199,243,107,0.13)', 820);
+
+  // Subtle floor reflection
+  const fg = ctx.createLinearGradient(0, H * 0.85, 0, H);
+  fg.addColorStop(0, 'rgba(199,243,107,0)');
+  fg.addColorStop(0.5, 'rgba(199,243,107,0.04)');
+  fg.addColorStop(1, 'rgba(0,0,0,0.65)');
+  ctx.fillStyle = fg;
+  ctx.fillRect(0, H * 0.85, W, H * 0.15);
+
+  // Left editorial column
+  const lx = 84 * U;
+  const kTitle = glide(seg(lt, 0.1, 0.85));
+  drawPill(lx, 96 * U, '01 / DESKTOP EXPERIENCE', { bg: 'rgba(199,243,107,0.12)', border: 'rgba(199,243,107,0.45)', color: COL.lime });
+
+  drawMaskedLine('无地址栏', lx, 224 * U, `800 ${66 * U}px ${SANS}`, COL.white, kTitle);
+  drawMaskedLine('独立桌面窗口', lx, 306 * U, `800 ${66 * U}px ${SANS}`, COL.lime, glide(seg(lt, 0.25, 1.0)));
+
+  ctx.save();
+  ctx.globalAlpha = glide(seg(lt, 0.45, 1.1));
+  ctx.font = `400 ${23 * U}px ${SANS}`;
+  ctx.fillStyle = COL.muted;
+  ctx.fillText('默认以独立 popup 桌面窗口启动，', lx, 366 * U);
+  ctx.fillText('告别标签页杂乱，可在设置随时切回标签页。', lx, 404 * U);
+  ctx.restore();
+
+  // 3 Feature Callout Cards entering on beats
+  const cards = [
+    { t: b(1.5), tag: 'HOME', title: '正在播放 · 最近添加', desc: '首页焦点卡片 + 一键断点续播' },
+    { t: b(3.5), tag: 'LISTS', title: '本地多歌单「为你整理」', desc: '自定义歌单封面聚合，纯本地零上传' },
+    { t: b(5.5), tag: 'HOTKEY', title: 'Alt + Shift + M 随时唤出', desc: 'macOS 为 Option + Shift + M，支持全局热键' },
+  ];
+  cards.forEach((c, i) => {
+    const ck = spring(lt - c.t, { freq: 2.8, damp: 0.8 });
+    if (ck <= 0.01) return;
+    const cy = 468 * U + i * 144 * U + (1 - ck) * 34 * U;
+    ctx.save();
+    ctx.globalAlpha = clamp(ck);
+    rr(lx, cy, 560 * U, 122 * U, 16 * U);
+    ctx.fillStyle = i === 2 ? 'rgba(199,243,107,0.08)' : COL.bgCard;
+    ctx.fill();
+    ctx.strokeStyle = i === 2 ? 'rgba(199,243,107,0.45)' : COL.border;
+    ctx.lineWidth = 1.4 * U;
+    ctx.stroke();
+
+    ctx.font = `700 ${13 * U}px ${MONO}`;
+    ctx.fillStyle = i === 2 ? COL.lime : COL.gold;
+    ctx.fillText(c.tag, lx + 22 * U, cy + 32 * U);
+    ctx.font = `700 ${24 * U}px ${SANS}`;
+    ctx.fillStyle = COL.white;
+    ctx.fillText(c.title, lx + 22 * U, cy + 68 * U);
+    ctx.font = `400 ${18 * U}px ${SANS}`;
+    ctx.fillStyle = COL.muted;
+    ctx.fillText(c.desc, lx + 22 * U, cy + 100 * U);
+    ctx.restore();
+  });
+
+  // Right Hero Product Screenshot (index.png) with gentle zoom-in
+  const winK = spring(lt - 0.05, { freq: 2.2, damp: 0.84 });
+  const mw = 1090 * U, mh = mw * (imgs.index.height / imgs.index.width);
+  const mx = lerp(W + 120 * U, 738 * U, winK);
+  const my = (H - mh) / 2 - 12 * U;
+  const slowZoom = lerp(1.0, 1.03, seg(lt, 0, bar(3)));
+  const rim = ctx.createLinearGradient(mx, my, mx + mw, my + mh);
+  rim.addColorStop(0, 'rgba(199,243,107,0.62)');
+  rim.addColorStop(0.5, 'rgba(255,255,255,0.14)');
+  rim.addColorStop(1, 'rgba(245,196,81,0.35)');
+  drawScreenshotCard(imgs.index, mx, my, mw, mh, { radius: 20, rim, zoom: slowZoom });
+
+  // Animated highlight pulse on the "正在播放" area at 6.5s
+  const focusK = win(lt, 2.2, 4.6, 0.35, 0.4);
+  if (focusK > 0) {
+    ctx.save();
+    ctx.globalAlpha = focusK * 0.9;
+    rr(mx + mw * 0.19, my + mh * 0.16, mw * 0.44, mh * 0.29, 14 * U);
+    ctx.strokeStyle = COL.lime;
+    ctx.lineWidth = 2.5 * U;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// =========================================================================
+// SHOT 3 (10–16s): B 站搜歌 · 右键收藏 · 本地歌单 (search.png -> list.png)
+// =========================================================================
+function drawShotLibrary(t) {
+  const lt = t - bar(5);
+  const switchK = spring(lt - b(6), { freq: 2.8, damp: 0.82 }); // switches at 13.0s
+  drawDarkStage(t, W * 0.34, H * 0.48, 'rgba(199,243,107,0.12)', 800);
+
+  // Left: Screenshot stage (search.png -> list.png cross-slide)
+  const sw = 1060 * U, sh = sw * (imgs.search.height / imgs.search.width);
+  const sx = 76 * U, sy = (H - sh) / 2 - 8 * U;
+
+  // Back card: search.png
+  ctx.save();
+  const backScale = lerp(1, 0.94, switchK);
+  const backAlpha = lerp(1, 0.38, switchK);
+  ctx.globalAlpha = backAlpha;
+  ctx.translate(sx + sw / 2, sy + sh / 2);
+  ctx.scale(backScale, backScale);
+  ctx.translate(-(sx + sw / 2), -(sy + sh / 2));
+  drawScreenshotCard(imgs.search, sx - switchK * 36 * U, sy - switchK * 24 * U, sw, sh, {
+    radius: 18,
+    border: 'rgba(199,243,107,0.45)',
+  });
+  ctx.restore();
+
+  // Front card: list.png slides in at 13.0s
+  if (switchK > 0.01) {
+    const lx2 = lerp(sx - 120 * U, sx + 22 * U, switchK);
+    const ly2 = lerp(sy + 90 * U, sy + 18 * U, switchK);
+    ctx.save();
+    ctx.globalAlpha = clamp(switchK * 1.3);
+    const rim = ctx.createLinearGradient(lx2, ly2, lx2 + sw, ly2 + sh);
+    rim.addColorStop(0, 'rgba(199,243,107,0.65)');
+    rim.addColorStop(1, 'rgba(245,196,81,0.4)');
+    drawScreenshotCard(imgs.list, lx2, ly2, sw, sh, { radius: 18, rim });
+    ctx.restore();
+  }
+
+  // Right editorial panel
+  const rx = 1206 * U;
+  drawPill(rx, 96 * U, '02 / SEARCH & PLAYLISTS', { bg: 'rgba(199,243,107,0.12)', border: 'rgba(199,243,107,0.45)', color: COL.lime });
+
+  const isPhase2 = lt >= b(6);
+  const tk1 = glide(seg(lt, 0.1, 0.75));
+  const tk2 = glide(seg(lt, b(6), b(6) + 0.65));
+
+  if (!isPhase2) {
+    drawMaskedLine('B 站全站搜歌', rx, 224 * U, `800 ${58 * U}px ${SANS}`, COL.white, tk1);
+    drawMaskedLine('右键选歌单入库', rx, 300 * U, `800 ${58 * U}px ${SANS}`, COL.lime, glide(seg(lt, 0.25, 0.9)));
+  } else {
+    drawMaskedLine('本地多歌单管理', rx, 224 * U, `800 ${58 * U}px ${SANS}`, COL.white, tk2);
+    drawMaskedLine('断点记忆 & 同步', rx, 300 * U, `800 ${58 * U}px ${SANS}`, COL.lime, glide(seg(lt, b(6) + 0.12, b(6) + 0.75)));
+  }
+
+  // Context Menu schematic card OR user's custom context-menu.png!
+  const cardY = 360 * U;
+  if (imgs.customContextMenu && !isPhase2) {
+    drawScreenshotCard(imgs.customContextMenu, rx, cardY, 630 * U, 280 * U, { radius: 16, border: 'rgba(199,243,107,0.5)' });
+  } else {
+    // Crisp dark UI card showing key capabilities of current phase
+    const items = !isPhase2 ? [
+      ['站内直搜', '全站 / 音乐区切换，展示封面时长、UP 主与播放量'],
+      ['右键秒收藏', '在 B 站任意页面右键视频 → 选目标 LOOP 歌单入库'],
+      ['一键解析合集', '支持多 P 视频、BV 号、UP 主合集与分P 批量导入'],
+    ] : [
+      ['断点续播记忆', '自动记忆每首曲目播放进度与歌词绑定状态'],
+      ['拖拽排序 & 下载', '支持列表内筛选、拖拽调序、纯音频 .m4a / .flac 下载'],
+      ['账号一键同步', '直接同步「稍后再看」与个人私密收藏夹（单夹 200 首）'],
+    ];
+    items.forEach(([head, body], i) => {
+      const startT = isPhase2 ? b(6) + i * 0.28 : 0.4 + i * 0.35;
+      const ik = spring(lt - startT, { freq: 3.0, damp: 0.82 });
+      if (ik <= 0.01) return;
+      const iy = cardY + i * 148 * U + (1 - ik) * 28 * U;
+      ctx.save();
+      ctx.globalAlpha = clamp(ik);
+      rr(rx, iy, 630 * U, 128 * U, 16 * U);
+      ctx.fillStyle = COL.bgCard;
+      ctx.fill();
+      ctx.strokeStyle = i === 1 ? 'rgba(199,243,107,0.42)' : COL.border;
+      ctx.lineWidth = 1.4 * U;
+      ctx.stroke();
+
+      // Accent dot
+      ctx.fillStyle = i === 1 ? COL.lime : COL.gold;
+      ctx.beginPath(); ctx.arc(rx + 28 * U, iy + 40 * U, 6 * U, 0, TAU); ctx.fill();
+
+      ctx.font = `700 ${24 * U}px ${SANS}`;
+      ctx.fillStyle = COL.white;
+      ctx.fillText(head, rx + 48 * U, iy + 48 * U);
+      ctx.font = `400 ${18 * U}px ${SANS}`;
+      ctx.fillStyle = COL.muted;
+      ctx.fillText(body, rx + 26 * U, iy + 92 * U);
+      ctx.restore();
+    });
+  }
+
+  // Bottom indicator pill
+  const pillY = 836 * U;
+  drawPill(rx, pillY, isPhase2 ? 'SYNC · WATCHLATER & PRIVATE FAVS' : 'CONTEXT MENU · RIGHT-CLICK TO COLLECT', {
+    bg: 'rgba(245,196,81,0.12)',
+    border: 'rgba(245,196,81,0.45)',
+    color: COL.gold,
+    fontSize: 15,
+  });
+}
+
+// =========================================================================
+// SHOT 4 (16–24s): 签名时刻 · HI-RES & WEB AUDIO 声学拆解 (Direction A × C 蓝图融合!)
+// =========================================================================
+function drawShotAudioFx(t) {
+  const lt = t - bar(8); // 0..8s; Drop at lt = 2.0s (t = 18.0s)
+  const dropK = spring(lt - 2.0, { freq: 3.4, damp: 0.72 });
+  const impactFlash = pulse(t, bar(9), 0.16);
+  const [sx, sy] = shake(t, bar(9), 14 * U, 0.24);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  const revealK = glide(seg(lt, 0, 0.7));
+  drawBlueprintStage(
+    t,
+    'SCHEMATIC 03 // HI-RES FLAC & WEB AUDIO DSP ENGINE',
+    'FNVAL=4048 · 10-BAND EQ · ZERO EXTERNAL DEPS',
+    revealK
+  );
+
+  // Subtle gold/lime impact flash on the drop (18.0s)
+  if (impactFlash > 0.02) {
+    ctx.fillStyle = `rgba(199,243,107,${0.12 * impactFlash})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  const lx = 86 * U;
+
+  // Before drop (16–18s): focused breath build-up
+  const preAlpha = 1 - seg(lt, 1.85, 2.05);
+  if (preAlpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = preAlpha;
+    ctx.font = `700 ${20 * U}px ${MONO}`;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.fillText('INITIALIZING AUDIO PIPELINE · FNVAL=4048', W / 2, H * 0.42);
+
+    ctx.font = `800 ${78 * U}px ${SANS}`;
+    ctx.fillStyle = COL.white;
+    ctx.fillText('听见 B 站真正的无损音质', W / 2, H * 0.52);
+
+    // Rising energy line
+    const prog = ease.inCubic(seg(lt, 0.1, 1.95));
+    const lw = 760 * U;
+    ctx.fillStyle = 'rgba(124,200,255,0.16)';
+    ctx.fillRect(W / 2 - lw / 2, H * 0.60, lw, 6 * U);
+    ctx.fillStyle = COL.lime;
+    ctx.fillRect(W / 2 - lw / 2, H * 0.60, lw * prog, 6 * U);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+
+  // After drop (18–24s): Full Blueprint Acoustic Dissection!
+  if (dropK > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = clamp(dropK * 1.4);
+
+    // Top-left Gold Hi-Res Badge + Title
+    drawPill(lx, 126 * U, '★ HI-RES 无损 FLAC 直连 · 保持进度无缝切音质', {
+      bg: 'rgba(245,196,81,0.16)',
+      border: 'rgba(245,196,81,0.75)',
+      color: COL.gold,
+      fontSize: 17,
+      padX: 20,
+      h: 42,
+    });
+
+    ctx.font = `800 ${56 * U}px ${SANS}`;
+    ctx.fillStyle = COL.white;
+    ctx.fillText('Web Audio 声学增强引擎', lx, 240 * U);
+
+    // Left Panel: 10-Band Real-time Beat-Synced EQ Spectrum
+    const eqX = lx, eqY = 278 * U, eqW = 860 * U, eqH = 384 * U;
+    ctx.fillStyle = 'rgba(7, 19, 30, 0.88)';
+    ctx.fillRect(eqX, eqY, eqW, eqH);
+    ctx.strokeStyle = 'rgba(124,200,255,0.42)';
+    ctx.lineWidth = 1.5 * U;
+    ctx.strokeRect(eqX, eqY, eqW, eqH);
+
+    // Active preset cycling every 0.85s
+    const presets = [
+      { name: 'Hi-Fi 清亮', bands: [0.68, 0.62, 0.50, 0.45, 0.42, 0.55, 0.72, 0.85, 0.90, 0.80] },
+      { name: '低音增强', bands: [0.92, 0.88, 0.75, 0.58, 0.45, 0.44, 0.48, 0.56, 0.60, 0.52] },
+      { name: '人声突出', bands: [0.35, 0.40, 0.46, 0.58, 0.78, 0.90, 0.86, 0.72, 0.56, 0.45] },
+      { name: '现场摇滚', bands: [0.84, 0.76, 0.60, 0.42, 0.40, 0.58, 0.78, 0.86, 0.90, 0.78] },
+      { name: '深夜柔和', bands: [0.42, 0.48, 0.54, 0.60, 0.64, 0.60, 0.48, 0.36, 0.30, 0.25] },
+      { name: '电子律动', bands: [0.88, 0.80, 0.65, 0.48, 0.42, 0.62, 0.74, 0.82, 0.92, 0.84] },
+    ];
+    const pIdx = Math.floor(Math.max(0, lt - 2.0) / 1.0) % presets.length;
+    const preset = presets[pIdx];
+
+    ctx.font = `700 ${15 * U}px ${MONO}`;
+    ctx.fillStyle = COL.cyan;
+    ctx.fillText(`10-BAND BIQUAD EQ  //  PRESET: ${preset.name}`, eqX + 24 * U, eqY + 34 * U);
+    ctx.fillStyle = COL.lime;
+    ctx.textAlign = 'right';
+    ctx.fillText('7 套预设 + 5/10 段自定义', eqX + eqW - 24 * U, eqY + 34 * U);
+    ctx.textAlign = 'left';
+
+    // Horizontal dB reference lines
+    for (let g = 0; g < 4; g++) {
+      const gy = eqY + 70 * U + g * 68 * U;
+      ctx.strokeStyle = 'rgba(124,200,255,0.12)';
+      ctx.beginPath(); ctx.moveTo(eqX + 20 * U, gy); ctx.lineTo(eqX + eqW - 20 * U, gy); ctx.stroke();
+    }
+
+    const freqLabels = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
+    const beatPhase = (t / BEAT) % 1;
+    const beatKick = Math.exp(-beatPhase * 4.5);
+    const barW = 54 * U, gap = 28 * U;
+
+    preset.bands.forEach((base, i) => {
+      const bx = eqX + 36 * U + i * (barW + gap);
+      const wave = Math.sin(t * 7.5 + i * 0.9) * 0.11 + (i < 3 ? beatKick * 0.18 : beatKick * 0.08);
+      const val = clamp(base * 0.85 + wave, 0.14, 0.98) * dropK;
+      const maxH = 248 * U;
+      const bh = maxH * val;
+      const by = eqY + 332 * U - bh;
+
+      // Track
+      ctx.fillStyle = 'rgba(124,200,255,0.07)';
+      ctx.fillRect(bx, eqY + 84 * U, barW, maxH);
+
+      // Bar gradient
+      const bg = ctx.createLinearGradient(0, by, 0, eqY + 332 * U);
+      bg.addColorStop(0, COL.lime);
+      bg.addColorStop(0.55, 'rgba(199,243,107,0.55)');
+      bg.addColorStop(1, 'rgba(124,200,255,0.22)');
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, by, barW, bh);
+
+      // Peak hold cap (gold)
+      ctx.fillStyle = COL.gold;
+      ctx.fillRect(bx, by - 9 * U, barW, 4 * U);
+
+      // Label
+      ctx.font = `600 ${14 * U}px ${MONO}`;
+      ctx.fillStyle = '#8FA9C2';
+      ctx.textAlign = 'center';
+      ctx.fillText(freqLabels[i], bx + barW / 2, eqY + 360 * U);
+    });
+    ctx.textAlign = 'left';
+
+    // Bottom DSP Signal Chain Blueprint Nodes
+    const chainY = 706 * U;
+    ctx.font = `700 ${15 * U}px ${MONO}`;
+    ctx.fillStyle = COL.cyan;
+    ctx.fillText('SIGNAL PATH // REAL-TIME WEB AUDIO GRAPH', lx, chainY - 14 * U);
+
+    const nodes = [
+      { id: '01', name: '10 段 EQ', sub: '低/高架 + 峰值滤波' },
+      { id: '02', name: 'Mid-Side 声场', sub: '立体声宽展矩阵' },
+      { id: '03', name: '电子管激励', sub: '温暖偶次谐波' },
+      { id: '04', name: '空间混响', sub: '录音棚 / Live / 厅堂' },
+      { id: '05', name: '动态防爆音', sub: '标准 / 深夜护耳' },
+    ];
+    nodes.forEach((n, i) => {
+      const nx = lx + i * 356 * U;
+      const nk = spring(lt - (2.15 + i * 0.14), { freq: 3.2, damp: 0.8 });
+      if (nk <= 0.01) return;
+      ctx.save();
+      ctx.globalAlpha = clamp(nk);
+      const nw = 322 * U, nh = 128 * U;
+      ctx.fillStyle = 'rgba(124,200,255,0.06)';
+      ctx.fillRect(nx, chainY, nw, nh);
+      ctx.strokeStyle = i === pIdx % 5 ? COL.lime : 'rgba(124,200,255,0.35)';
+      ctx.lineWidth = i === pIdx % 5 ? 2 * U : 1.4 * U;
+      ctx.strokeRect(nx, chainY, nw, nh);
+
+      ctx.font = `700 ${14 * U}px ${MONO}`;
+      ctx.fillStyle = i === pIdx % 5 ? COL.lime : COL.cyan;
+      ctx.fillText(`STAGE ${n.id}`, nx + 18 * U, chainY + 32 * U);
+      ctx.font = `700 ${24 * U}px ${SANS}`;
+      ctx.fillStyle = COL.white;
+      ctx.fillText(n.name, nx + 18 * U, chainY + 72 * U);
+      ctx.font = `400 ${17 * U}px ${SANS}`;
+      ctx.fillStyle = '#92ADC6';
+      ctx.fillText(n.sub, nx + 18 * U, chainY + 104 * U);
+
+      // Connector arrow to next node
+      if (i < nodes.length - 1) {
+        ctx.strokeStyle = COL.lime;
+        ctx.lineWidth = 2 * U;
+        ctx.beginPath();
+        ctx.moveTo(nx + nw + 4 * U, chainY + nh / 2);
+        ctx.lineTo(nx + nw + 30 * U, chainY + nh / 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+
+    // Right Top Panel: Either custom audio-fx.png OR Blueprint Oscilloscope + VU Meter
+    const rx = 996 * U, ry = 126 * U, rw = 836 * U, rh = 536 * U;
+    if (imgs.customAudioFx) {
+      drawScreenshotCard(imgs.customAudioFx, rx, ry, rw, rh, { radius: 12, border: COL.cyan });
+    } else {
+      ctx.fillStyle = 'rgba(7, 19, 30, 0.88)';
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = 'rgba(124,200,255,0.42)';
+      ctx.lineWidth = 1.5 * U;
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      ctx.font = `700 ${15 * U}px ${MONO}`;
+      ctx.fillStyle = COL.cyan;
+      ctx.fillText('OSCILLOSCOPE // LIVE HARMONIC MONITOR', rx + 24 * U, ry + 34 * U);
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'right';
+      ctx.fillText('大会员优先直连 FLAC · 非会员自动 192k AAC', rx + rw - 24 * U, ry + 34 * U);
+      ctx.textAlign = 'left';
+
+      // Center zero line
+      const midY = ry + 206 * U;
+      ctx.strokeStyle = 'rgba(124,200,255,0.18)';
+      ctx.beginPath(); ctx.moveTo(rx + 24 * U, midY); ctx.lineTo(rx + rw - 24 * U, midY); ctx.stroke();
+
+      // Animated harmonic waveform
+      ctx.strokeStyle = COL.lime;
+      ctx.lineWidth = 3 * U;
+      ctx.beginPath();
+      const samples = 200;
+      for (let i = 0; i <= samples; i++) {
+        const u = i / samples;
+        const px = rx + 24 * U + u * (rw - 48 * U);
+        const env = Math.sin(u * Math.PI);
+        const wv = (
+          Math.sin(u * 22 + t * 9) * 0.55 +
+          Math.sin(u * 48 - t * 14) * 0.25 +
+          Math.cos(u * 11 + t * 5) * 0.25
+        ) * env * (0.75 + beatKick * 0.35);
+        const py = midY - wv * 118 * U;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Preset Chips Grid
+      const allPresets = ['原声', '低音增强', '人声突出', 'Hi-Fi 清亮', '深夜柔和', '现场摇滚', '电子律动'];
+      let cx = rx + 24 * U, cy = ry + 356 * U;
+      allPresets.forEach((name, idx) => {
+        const active = name === preset.name;
+        const pw = drawPill(cx, cy, name, {
+          bg: active ? 'rgba(199,243,107,0.22)' : 'rgba(124,200,255,0.08)',
+          border: active ? COL.lime : 'rgba(124,200,255,0.28)',
+          color: active ? COL.lime : '#B5C9DC',
+          fontSize: 15,
+          padX: 16,
+          h: 36,
+        });
+        cx += pw + 12 * U;
+        if (idx === 3) { cx = rx + 24 * U; cy += 48 * U; }
+      });
+
+      // Live LED VU Meter
+      const vy = ry + 474 * U;
+      ctx.font = `600 ${13 * U}px ${MONO}`;
+      ctx.fillStyle = COL.cyan;
+      ctx.fillText('PEAK METER · SMOOTH FADE ENABLED', rx + 24 * U, vy - 12 * U);
+      const level = Math.floor(16 + beatKick * 8 + Math.sin(t * 11) * 2);
+      for (let i = 0; i < 28; i++) {
+        const on = i < level;
+        ctx.fillStyle = !on ? 'rgba(124,200,255,0.12)' : i >= 24 ? '#FF5E5E' : i >= 19 ? COL.gold : COL.lime;
+        ctx.fillRect(rx + 24 * U + i * 28.2 * U, vy, 20 * U, 24 * U);
+      }
+    }
+
+    // Bottom telemetry strip
+    ctx.font = `600 ${15 * U}px ${MONO}`;
+    ctx.fillStyle = '#7FA2C0';
+    ctx.fillText('CLICK BOTTOM QUALITY BADGE TO SWITCH FLAC / 192K AAC SEAMLESSLY WITHOUT LOSING PLAYBACK POSITION', lx, H - 78 * U);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+// =========================================================================
+// SHOT 5 (24–30s): 纯净黑胶沉浸歌词模式 (lyric.png · Direction A Warm Gold)
+// =========================================================================
+function drawShotLyric(t) {
+  const lt = t - bar(12);
+  drawDarkStage(t, W * 0.65, H * 0.50, 'rgba(245,196,81,0.14)', 820);
+
+  // Left Editorial Panel
+  const lx = 84 * U;
+  drawPill(lx, 96 * U, '04 / IMMERSIVE VINYL MODE', {
+    bg: 'rgba(245,196,81,0.14)',
+    border: 'rgba(245,196,81,0.55)',
+    color: COL.gold,
+  });
+
+  drawMaskedLine('纯净黑胶', lx, 224 * U, `800 ${66 * U}px ${SANS}`, COL.white, glide(seg(lt, 0.1, 0.8)));
+  drawMaskedLine('沉浸歌词模式', lx, 306 * U, `800 ${66 * U}px ${SANS}`, COL.gold, glide(seg(lt, 0.25, 0.95)));
+
+  const rows = [
+    { t: 0.5, k: '三源并行歌词', v: 'LRCLIB · 网易云音乐 · QQ 音乐智能评分匹配' },
+    { t: 1.1, k: '精细时间轴校准', v: '±0.5s 提前/延后微调，支持手动导入 .lrc' },
+    { t: 1.7, k: '倍速与双主题', v: '底栏 0.5x–2.0x 快捷倍速 · 一键白天/黑夜切换' },
+    { t: 2.3, k: '快捷键 L 直达', v: '按 L 进入沉浸，按 Esc 优先收起队列抽屉' },
+  ];
+  rows.forEach((r, i) => {
+    const rk = spring(lt - r.t, { freq: 2.8, damp: 0.82 });
+    if (rk <= 0.01) return;
+    const ry = 376 * U + i * 134 * U + (1 - rk) * 30 * U;
+    ctx.save();
+    ctx.globalAlpha = clamp(rk);
+    rr(lx, ry, 580 * U, 114 * U, 16 * U);
+    ctx.fillStyle = COL.bgCard;
+    ctx.fill();
+    ctx.strokeStyle = i === 0 ? 'rgba(245,196,81,0.45)' : COL.border;
+    ctx.lineWidth = 1.4 * U;
+    ctx.stroke();
+
+    ctx.font = `700 ${24 * U}px ${SANS}`;
+    ctx.fillStyle = COL.white;
+    ctx.fillText(r.k, lx + 24 * U, ry + 46 * U);
+    ctx.font = `400 ${18 * U}px ${SANS}`;
+    ctx.fillStyle = COL.muted;
+    ctx.fillText(r.v, lx + 24 * U, ry + 84 * U);
+    ctx.restore();
+  });
+
+  // Right Hero lyric.png with slow cinematic push + subtle rotating gold groove halo
+  const wk = spring(lt - 0.08, { freq: 2.2, damp: 0.85 });
+  const mw = 1080 * U, mh = mw * (imgs.lyric.height / imgs.lyric.width);
+  const mx = lerp(W + 100 * U, 748 * U, wk);
+  const my = (H - mh) / 2 - 8 * U;
+  const slowZoom = lerp(1.0, 1.04, seg(lt, 0, bar(3)));
+
+  const rim = ctx.createLinearGradient(mx, my, mx + mw, my + mh);
+  rim.addColorStop(0, 'rgba(245,196,81,0.65)');
+  rim.addColorStop(0.5, 'rgba(255,255,255,0.12)');
+  rim.addColorStop(1, 'rgba(199,243,107,0.35)');
+  drawScreenshotCard(imgs.lyric, mx, my, mw, mh, { radius: 20, rim, zoom: slowZoom });
+
+  // Subtle rotating vinyl glint arc over the disc area of lyric.png
+  ctx.save();
+  const discCx = mx + mw * 0.252, discCy = my + mh * 0.506;
+  const ang = lt * 0.9;
+  ctx.strokeStyle = 'rgba(245,196,81,0.32)';
+  ctx.lineWidth = 2.5 * U;
+  ctx.beginPath();
+  ctx.arc(discCx, discCy, 158 * U, ang, ang + 0.9);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(discCx, discCy, 158 * U, ang + Math.PI, ang + Math.PI + 0.9);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// =========================================================================
+// SHOT 6 (30–36s): 零构建 3 步安装 & 进阶技巧 (Direction A × C 蓝图融合!)
+// =========================================================================
+function drawShotInstall(t) {
+  const lt = t - bar(15);
+  const revealK = glide(seg(lt, 0, 0.6));
+  drawBlueprintStage(
+    t,
+    'INSTALL BLUEPRINT 05 // ZERO-BUILD EXTENSION SETUP & PRO TIPS',
+    'CHROME · EDGE · ARC · BRAVE · VIVALDI',
+    revealK
+  );
+
+  const lx = 86 * U;
+  drawMaskedLine('3 步零构建安装', lx, 184 * U, `800 ${54 * U}px ${SANS}`, COL.white, glide(seg(lt, 0.08, 0.7)));
+  ctx.save();
+  ctx.globalAlpha = glide(seg(lt, 0.25, 0.85));
+  ctx.font = `500 ${21 * U}px ${MONO}`;
+  ctx.fillStyle = COL.lime;
+  ctx.fillText('无需油猴 · 无需 Node · 纯原生 JS/CSS 直接加载', lx, 224 * U);
+  ctx.restore();
+
+  // Left Column: 3-Step Install Pipeline OR custom install-extensions.png
+  if (imgs.customInstall) {
+    drawScreenshotCard(imgs.customInstall, lx, 260 * U, 840 * U, 520 * U, { radius: 12, border: COL.cyan });
+  } else {
+    const steps = [
+      {
+        t: b(0.8),
+        num: 'STEP 01',
+        title: '获取精简安装包（仅几十 KB）',
+        cmd: 'GitHub Releases → loop-v*.zip → 解压文件夹',
+        note: '已自动剔除截图与设计稿，也可 git clone 直接运行',
+      },
+      {
+        t: b(2.4),
+        num: 'STEP 02',
+        title: '打开扩展管理页并开启「开发者模式」',
+        cmd: '使用浏览器访问: chrome://extensions  或  edge://extensions',
+        note: '打开页面右上角「开发者模式」开关',
+      },
+      {
+        t: b(4.0),
+        num: 'STEP 03',
+        title: '加载已解压的扩展程序',
+        cmd: '选择包含 manifest.json 的 loop 文件夹',
+        note: '升级时只需覆盖解压目录，点刷新按钮即完成更新',
+      },
+    ];
+    steps.forEach((s, i) => {
+      const sk = spring(lt - s.t, { freq: 3.0, damp: 0.82 });
+      if (sk <= 0.01) return;
+      const sy = 264 * U + i * 212 * U + (1 - sk) * 28 * U;
+      const sw = 840 * U, sh = 182 * U;
+
+      ctx.save();
+      ctx.globalAlpha = clamp(sk);
+      ctx.fillStyle = 'rgba(7, 19, 30, 0.88)';
+      ctx.fillRect(lx, sy, sw, sh);
+      ctx.strokeStyle = i === 1 ? COL.lime : 'rgba(124,200,255,0.42)';
+      ctx.lineWidth = i === 1 ? 2 * U : 1.4 * U;
+      ctx.strokeRect(lx, sy, sw, sh);
+
+      // Step badge
+      ctx.fillStyle = i === 1 ? COL.lime : COL.cyan;
+      ctx.fillRect(lx, sy, 116 * U, 38 * U);
+      ctx.font = `800 ${16 * U}px ${MONO}`;
+      ctx.fillStyle = '#091119';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(s.num, lx + 20 * U, sy + 20 * U);
+
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = `700 ${26 * U}px ${SANS}`;
+      ctx.fillStyle = COL.white;
+      ctx.fillText(s.title, lx + 136 * U, sy + 42 * U);
+
+      // Monospace command box
+      ctx.fillStyle = 'rgba(199,243,107,0.09)';
+      ctx.fillRect(lx + 24 * U, sy + 68 * U, sw - 48 * U, 48 * U);
+      ctx.font = `600 ${20 * U}px ${MONO}`;
+      ctx.fillStyle = COL.lime;
+      ctx.fillText('> ' + s.cmd, lx + 40 * U, sy + 99 * U);
+
+      ctx.font = `400 ${17 * U}px ${SANS}`;
+      ctx.fillStyle = '#92ADC6';
+      ctx.fillText(s.note, lx + 24 * U, sy + 154 * U);
+
+      // Vertical bus line connecting steps
+      if (i < 2) {
+        ctx.strokeStyle = COL.lime;
+        ctx.lineWidth = 2 * U;
+        ctx.beginPath();
+        ctx.moveTo(lx + 58 * U, sy + sh);
+        ctx.lineTo(lx + 58 * U, sy + sh + 30 * U);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+  }
+
+  // Right Column: 3 Pro Tips Blueprint Cards
+  const rx = 986 * U;
+  drawMaskedLine('必看进阶技巧', rx, 184 * U, `800 ${54 * U}px ${SANS}`, COL.gold, glide(seg(lt, 0.3, 0.95)));
+  ctx.save();
+  ctx.globalAlpha = glide(seg(lt, 0.45, 1.0));
+  ctx.font = `500 ${21 * U}px ${MONO}`;
+  ctx.fillStyle = COL.cyan;
+  ctx.fillText('PRO TIPS // 解锁无损、全局热键与安全备份', rx, 224 * U);
+  ctx.restore();
+
+  const tips = [
+    {
+      t: b(1.8),
+      tag: 'TIP 01 · 解锁无损与私密同步',
+      title: '保持浏览器登录 bilibili.com',
+      desc: '自动复用本地 Cookie，大会员直连 Hi-Res FLAC，',
+      desc2: '并解锁「稍后再看」与私密收藏夹同步，不索取密码。',
+      accent: COL.gold,
+    },
+    {
+      t: b(3.4),
+      tag: 'TIP 02 · 类原生桌面唤出',
+      title: '将快捷键作用范围设为「全局」',
+      desc: '在 chrome://extensions/shortcuts 配置 Alt+Shift+M，',
+      desc2: '在任意桌面软件中一键唤出，配合耳机线控更顺手。',
+      accent: COL.lime,
+    },
+    {
+      t: b(5.0),
+      tag: 'TIP 03 · 规则隔离与 JSON 备份',
+      title: '绝不干扰正常浏览 + 定期一键备份',
+      desc: '请求头规则严格限定 LOOP 扩展自身生效；',
+      desc2: '「设置」抽屉支持全量 JSON 导入/导出与版本更新提示。',
+      accent: COL.cyan,
+    },
+  ];
+
+  tips.forEach((tp, i) => {
+    const tk = spring(lt - tp.t, { freq: 2.9, damp: 0.82 });
+    if (tk <= 0.01) return;
+    const ty = 264 * U + i * 212 * U + (1 - tk) * 28 * U;
+    const tw = 846 * U, th = 182 * U;
+
+    ctx.save();
+    ctx.globalAlpha = clamp(tk);
+    ctx.fillStyle = 'rgba(7, 19, 30, 0.88)';
+    ctx.fillRect(rx, ty, tw, th);
+    ctx.strokeStyle = 'rgba(124,200,255,0.36)';
+    ctx.lineWidth = 1.4 * U;
+    ctx.strokeRect(rx, ty, tw, th);
+    // Left accent bar
+    ctx.fillStyle = tp.accent;
+    ctx.fillRect(rx, ty, 6 * U, th);
+
+    ctx.font = `700 ${16 * U}px ${MONO}`;
+    ctx.fillStyle = tp.accent;
+    ctx.fillText(tp.tag, rx + 26 * U, ty + 38 * U);
+
+    ctx.font = `700 ${26 * U}px ${SANS}`;
+    ctx.fillStyle = COL.white;
+    ctx.fillText(tp.title, rx + 26 * U, ty + 82 * U);
+
+    ctx.font = `400 ${19 * U}px ${SANS}`;
+    ctx.fillStyle = '#A8BDD2';
+    ctx.fillText(tp.desc, rx + 26 * U, ty + 122 * U);
+    ctx.fillText(tp.desc2, rx + 26 * U, ty + 154 * U);
+    ctx.restore();
+  });
+
+  // Footer shortcut bar
+  ctx.font = `600 ${15 * U}px ${MONO}`;
+  ctx.fillStyle = '#7FA2C0';
+  ctx.fillText('SHORTCUTS:  SPACE 播放/暂停  ·  ←/→ 快进退 5s  ·  CMD/CTRL+←/→ 切歌  ·  L 沉浸  ·  F 全屏  ·  ESC 退出', lx, H - 72 * U);
+}
+
+// =========================================================================
+// SHOT 7 (36–40s): 落版定格 (Direction A · HOLDS 37.5–40.0s)
+// =========================================================================
+function drawShotOutro(t) {
+  const lt = t - bar(18);
+  drawDarkStage(t, W * 0.5, H * 0.45, 'rgba(199,243,107,0.16)', 820);
+
+  // Settles completely by lt = 1.5s (t = 37.5s) -> matches HOLDS [37.5, 40.0]
+  const k1 = glide(seg(lt, 0.0, 0.85));
+  const k2 = glide(seg(lt, 0.25, 1.1));
+  const k3 = glide(seg(lt, 0.5, 1.35));
+
+  // Center icon
+  const iconSize = 132 * U * lerp(0.82, 1, k1);
+  ctx.save();
+  ctx.globalAlpha = k1;
+  ctx.shadowColor = 'rgba(199,243,107,0.35)';
+  ctx.shadowBlur = 36 * U;
+  ctx.drawImage(imgs.icon, W / 2 - iconSize / 2, H * 0.24 - iconSize / 2, iconSize, iconSize);
+  ctx.restore();
+
+  // White wordmark
+  const lw = 340 * U, lh = lw * (imgs.logo.height / imgs.logo.width);
+  ctx.save();
+  ctx.globalAlpha = k2;
+  ctx.drawImage(imgs.logo, W / 2 - lw / 2, H * 0.42 - lh / 2 + (1 - k2) * 20 * U, lw, lh);
+  ctx.restore();
+
+  // Tagline
+  ctx.save();
+  ctx.globalAlpha = k2;
+  ctx.font = `700 ${32 * U}px ${MONO}`;
+  ctx.fillStyle = COL.lime;
+  ctx.textAlign = 'center';
+  ctx.fillText('Play. Loop. Forever.', W / 2, H * 0.58 + (1 - k2) * 16 * U);
+
+  ctx.globalAlpha = k3;
+  ctx.font = `500 ${26 * U}px ${SANS}`;
+  ctx.fillStyle = COL.white;
+  ctx.fillText('基于 B 站纯音频流的独立本地音乐播放器', W / 2, H * 0.67);
+
+  ctx.font = `600 ${20 * U}px ${MONO}`;
+  ctx.fillStyle = COL.muted;
+  ctx.fillText('CHROME / EDGE MANIFEST V3  ·  MIT OPEN SOURCE  ·  github.com/lx1229/loop', W / 2, H * 0.76);
+  ctx.textAlign = 'left';
+  ctx.restore();
+}
+
+// =========================================================================
+// MAIN DETERMINISTIC RENDER DISPATCH
+// =========================================================================
+window.DUR = DUR;
+window.render = t => {
+  ctx.save();
+  const isBlueprint = (t >= bar(8) && t < bar(12)) || (t >= bar(15) && t < bar(18));
+
+  if (t < bar(2))       drawShotHook(t);
+  else if (t < bar(5))  drawShotWindow(t);
+  else if (t < bar(8))  drawShotLibrary(t);
+  else if (t < bar(12)) drawShotAudioFx(t);
+  else if (t < bar(15)) drawShotLyric(t);
+  else if (t < bar(18)) drawShotInstall(t);
+  else                  drawShotOutro(t);
+
+  drawProgressRail(t, isBlueprint);
+  ctx.restore();
+};
+
+window.render(0);
+window.READY = true;
+</script>
+</body>
+</html>

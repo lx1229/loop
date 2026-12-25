@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "output": "out/editor-1797586350067-jddlq8.mp4",
+  "audio": "audio/music.wav",
+  "session": "session.json",
+  "qa": "qa.log",
+  "timeline": "timeline.js",
+  "size": "1920x1080",
+  "fps": 30,
+  "duration": 40,
+  "quality": {
+    "grain": 2
+  },
+  "sourceSignature": "1bcea463c4892d6741bc601164c8fb79619199da9c17407970e70464ab99d460",
+  "key": "0d516c813f9dbc4f1c853ae635e1c0bd0523eccd07625ef344d4e82b7f66207c"
+}

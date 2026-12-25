@@ -3,11 +3,24 @@
   window.__BILIMUSIC_CONTENT_READY__ = true;
 
   function extractPageMeta() {
-    const rawTitle =
+    const mainTitle =
       document.querySelector('meta[property="og:title"]')?.content ||
       document.querySelector("h1.video-title, h1")?.innerText?.trim() ||
       document.title.replace(/_哔哩哔哩.*$/, "").trim() ||
       "未知视频";
+
+    // 多 P 视频优先提取当前分 P 名称，与右键菜单后台收藏的标题逻辑保持一致
+    const partEl = document.querySelector(
+      ".video-pod__list .simple-base-item.active .title-txt, " +
+      ".multip .list-box li.on .part, " +
+      ".video-episode-card__info-playing .video-episode-card__info-title"
+    );
+    const partTitle = partEl?.textContent?.trim() || "";
+    const pParam = Number.parseInt(new URLSearchParams(location.search).get("p") || "1", 10);
+    const hasMultiPart =
+      (Number.isFinite(pParam) && pParam > 1) ||
+      document.querySelectorAll(".multip .list-box li, .video-pod__list .simple-base-item").length > 1;
+    const rawTitle = hasMultiPart && partTitle ? partTitle : mainTitle;
 
     const rawCover = document.querySelector('meta[property="og:image"]')?.content || "";
     const cover = rawCover.startsWith("//") ? `https:${rawCover}` : rawCover;
